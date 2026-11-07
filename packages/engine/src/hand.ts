@@ -297,7 +297,7 @@ export function assertHandInvariants(state: HandState): void {
 export function playerView(state: HandState, viewerId: string) {
   return {
     id: state.id, version: state.version, rulesVersion: state.rulesVersion,
-    street: state.street, board: [...state.board], actor: state.actor,
+    street: state.street, board: [...state.board], actor: state.actor, showdown: state.showdown,
     positions: { ...state.positions }, currentBet: state.currentBet,
     smallBlind: state.smallBlind, bigBlind: state.bigBlind, ante: state.ante,
     players: state.players.map((player) => ({

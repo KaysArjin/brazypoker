@@ -125,7 +125,7 @@ io.use((socket, next) => {
 });
 
 io.on('connection', (socket) => {
-  socket.emit('server:ready', { protocolVersion: 1 });
+  socket.emit('server:ready', { protocolVersion: 2 });
   const { room, memberId } = socket.data;
   if (!room || !memberId) return;
   const view = room.view(memberId);

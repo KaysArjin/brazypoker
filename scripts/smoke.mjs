@@ -80,17 +80,31 @@ async function verifyMultiplayer(baseUrl) {
   assert.notEqual(hostCookie, guestCookie);
   const guest = await connectSeated(baseUrl, roomId, guestCookie);
   assert.deepEqual(views.get(guest), { status: 'pending' });
-  const request = await waitForView(host, (view) => view.request?.nickname === 'Guest');
+  const request = await waitForView(host, (view) => view.joinRequests?.some((entry) => entry.nickname === 'Guest'));
 
   const send = (client, command) => client.timeout(5000).emitWithAck('room:command', command);
   const command = (view, operation) => ({ requestId: crypto.randomUUID(), expectedVersion: view.version, ...operation });
   assert.equal((await send(guest, command(request, { type: 'deal' }))).ok, false);
   assert.equal((await send(host, command(request, { type: 'deal' }))).ok, false);
-  assert.deepEqual(await send(host, command(request, { type: 'approve', guestId: request.request.id })), { ok: true });
-  const approved = await waitForView(guest, (view) => view.status === 'seated');
+  assert.deepEqual(await send(host, command(request, { type: 'approve', guestId: request.joinRequests[0].id })), { ok: true });
+  const approved = await waitForView(guest, (view) => view.status === 'admitted');
   assert.equal(approved.isHost, false);
   assert.equal(approved.players.length, 2);
   assert.equal((await send(guest, command(approved, { type: 'deal' }))).ok, false);
+  assert.equal((await send(host, command(views.get(host), { type: 'deal' }))).ok, false);
+
+  assert.deepEqual(await send(host, command(views.get(host), { type: 'request-buy-in' })), { ok: true });
+  const fundedHost = views.get(host);
+  const waitingGuest = await waitForView(guest, (view) => view.version === fundedHost.version);
+  assert.deepEqual(await send(guest, command(waitingGuest, { type: 'request-buy-in' })), { ok: true });
+  const buyInRequest = await waitForView(host, (view) => view.buyInRequests?.length === 1);
+  const unfundedGuest = views.get(guest);
+  const buyIn = { type: 'approve-buy-in', playerId: approved.viewerId };
+  assert.equal((await send(guest, command(unfundedGuest, buyIn))).ok, false);
+  const approveBuyIn = command(buyInRequest, buyIn);
+  assert.deepEqual(await send(host, approveBuyIn), { ok: true });
+  assert.deepEqual(await send(host, approveBuyIn), { ok: true });
+  assert.equal(views.get(host).ledger.entries.length, 2);
 
   assert.deepEqual(await send(host, command(views.get(host), { type: 'deal' })), { ok: true });
   const first = await waitForView(host, (view) => view.handNumber === 1);
@@ -130,6 +144,7 @@ async function verifyMultiplayer(baseUrl) {
   assert.equal(current.hand.street, 'complete');
   assert.equal(current.hand.board.length, 5);
   assert.equal(current.players.reduce((sum, player) => sum + player.stack, 0), 2000);
+  assert.equal(current.ledger.balances.reduce((sum, balance) => sum + balance.profitLoss, 0), 0);
   assert.equal(Object.values(current.hand.payouts).reduce((sum, chips) => sum + chips, 0), 20);
   assert.equal(cardsOf(current, false).length, 2);
 
@@ -169,7 +184,7 @@ try {
       if (data.startsWith('0')) socket.send('40');
       if (data.startsWith('42')) {
         try {
-          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 1 }]);
+          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 2 }]);
           clearTimeout(timeout); resolve();
         } catch (error) { clearTimeout(timeout); reject(error); }
       }

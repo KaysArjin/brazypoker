@@ -1,12 +1,17 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { applyAction, createHand, nextPositions, playerView, type HandState } from '@brazypoker/engine';
-import type { RoomCommand, RoomView } from '@brazypoker/protocol';
+import {
+  applyAction, clockwise, createHand, firstPositions, nextPositions, playerView,
+  type HandState, type Positions, type SeatedPlayer,
+} from '@brazypoker/engine';
+import type { LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView } from '@brazypoker/protocol';
 import { RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
 const smallBlind = 5;
 const bigBlind = 10;
-const startingStack = 1000;
+const buyIn = 1000;
+const seatLimit = 9;
+const memberLimit = 64;
 const rememberedCommands = 256;
 
 export const roomIdPattern = /^[0-9a-f]{24}$/;
@@ -15,75 +20,144 @@ interface Member {
   id: string;
   token: string;
   nickname: string;
-  seat: 0 | 1 | null;
+  admitted: boolean;
+  seat: number | null;
+  stack: number;
+  entry: 'ready' | 'waiting' | 'out';
+  buyInRequested: boolean;
+  leaving: boolean;
 }
 
-function newMember(nickname: string, seat: Member['seat']): Member {
-  return { id: randomUUID(), token: randomBytes(32).toString('hex'), nickname, seat };
+function newMember(nickname: string, seat: number | null): Member {
+  return {
+    id: randomUUID(), token: randomBytes(32).toString('hex'), nickname, admitted: seat !== null,
+    seat, stack: 0, entry: 'ready', buyInRequested: false, leaving: false,
+  };
 }
+
+type DealPlan = { players: SeatedPlayer[]; positions: Positions };
 
 export class Room {
   readonly id = randomBytes(12).toString('hex');
   readonly #host: Member;
-  #guest: Member | null = null;
+  readonly #members = new Map<string, Member>();
+  readonly #ledger: LedgerEntry[] = [];
+  readonly #accepted = new Map<string, string>();
   #version = 0;
   #handNumber = 0;
   #hand: HandState | null = null;
-  readonly #accepted = new Map<string, string>();
 
   constructor(nickname: string) {
     this.#host = newMember(nickname, 0);
+    this.#members.set(this.#host.id, this.#host);
   }
 
   get hostToken(): string {
     return this.#host.token;
   }
 
-  #members(): Member[] {
-    return this.#guest ? [this.#host, this.#guest] : [this.#host];
-  }
-
   authenticate(token: string | undefined): string | undefined {
-    return this.#members().find((member) => member.token === token)?.id;
+    for (const member of this.#members.values()) {
+      if (member.token === token) return member.id;
+    }
+    return undefined;
   }
 
   join(nickname: string, token: string | undefined): string {
     if (token && this.authenticate(token)) return token;
-    if (this.#guest) throw new RoomError('This room already has a guest or a pending request.', 409);
-    if (nickname.toLowerCase() === this.#host.nickname.toLowerCase()) {
+    const members = [...this.#members.values()];
+    if (!this.#hasUnreservedSeat()) throw new RoomError('All seats are occupied or requested.', 409);
+    if (members.length >= memberLimit) throw new RoomError('This room has reached its player limit.', 409);
+    if (members.some((member) => member.nickname.toLowerCase() === nickname.toLowerCase())) {
       throw new RoomError('That nickname is already in use.', 409);
     }
-    this.#guest = newMember(nickname, null);
+    const member = newMember(nickname, null);
+    this.#members.set(member.id, member);
     this.#version++;
-    return this.#guest.token;
+    return member.token;
+  }
+
+  #activeHand(): HandState | null {
+    return this.#hand && this.#hand.street !== 'complete' ? this.#hand : null;
+  }
+
+  #hasUnreservedSeat(): boolean {
+    const reserved = [...this.#members.values()].filter((member) => member.seat !== null || !member.admitted);
+    return reserved.length < seatLimit;
+  }
+
+  #seats(): (Member & { seat: number })[] {
+    return [...this.#members.values()]
+      .filter((member): member is Member & { seat: number } => member.seat !== null)
+      .sort((a, b) => a.seat - b.seat);
+  }
+
+  #openSeat(): number {
+    const occupied = new Set(this.#seats().map((member) => member.seat));
+    for (let seat = 0; seat < seatLimit; seat++) {
+      if (!occupied.has(seat)) return seat;
+    }
+    throw new RoomError('There are no open seats.', 409);
   }
 
   view(memberId: string): RoomView | null {
-    const member = this.#members().find((entry) => entry.id === memberId);
+    const member = this.#members.get(memberId);
     if (!member) return null;
-    if (member.seat === null) return { status: 'pending' };
+    if (!member.admitted) return { status: 'pending' };
 
-    const isHost = member.id === this.#host.id;
-    const request = isHost && this.#guest?.seat === null
-      ? { id: this.#guest.id, nickname: this.#guest.nickname }
-      : null;
-    const players = this.#members().flatMap((entry) => {
-      if (entry.seat === null) return [];
-      const stack = this.#hand?.players.find((player) => player.id === entry.id)?.stack ?? startingStack;
-      return [{ id: entry.id, nickname: entry.nickname, seat: entry.seat, stack }];
+    const isHost = member === this.#host;
+    const members = [...this.#members.values()];
+    const active = this.#activeHand();
+    const request = ({ id, nickname }: Member) => ({ id, nickname });
+    const players = this.#seats().map((entry): Player => {
+      const stack = active?.players.find((player) => player.id === entry.id)?.stack ?? entry.stack;
+      let status: Player['status'] = 'ready';
+      if (entry.leaving) status = 'leaving';
+      else if (entry.stack === 0) status = 'needs-chips';
+      else if (entry.entry === 'out') status = 'sitting-out';
+      else if (entry.entry === 'waiting') status = 'waiting-for-blind';
+      return { ...request(entry), seat: entry.seat, stack, status, buyInRequested: entry.buyInRequested };
     });
+
     return {
-      status: 'seated', version: this.#version, viewerId: member.id, isHost, players, request,
-      smallBlind, bigBlind, startingStack, handNumber: this.#handNumber,
+      status: 'admitted', version: this.#version, viewerId: member.id, isHost, players,
+      joinRequests: isHost ? members.filter((entry) => !entry.admitted).map(request) : [],
+      buyInRequests: isHost ? members.filter((entry) => entry.buyInRequested).map(request) : [],
+      ledger: { balances: this.#balances(active), entries: [...this.#ledger] },
+      seatLimit, canDeal: isHost && this.#planDeal() !== null,
+      canTakeSeat: member.seat === null && this.#hasUnreservedSeat(),
+      smallBlind, bigBlind, buyIn, handNumber: this.#handNumber,
       hand: this.#hand && playerView(this.#hand, member.id),
     };
   }
 
-  execute(memberId: string, command: RoomCommand): void {
-    const member = this.#members().find((entry) => entry.id === memberId);
-    if (!member || member.seat === null) throw new RoomError('The host must approve your seat first.', 403);
+  #balances(active: HandState | null): LedgerBalance[] {
+    const balances = new Map<string, LedgerBalance>();
+    for (const entry of this.#ledger) {
+      let balance = balances.get(entry.playerId);
+      if (!balance) {
+        const member = this.#members.get(entry.playerId)!;
+        const inHand = active?.players.find((player) => player.id === member.id);
+        balance = {
+          playerId: member.id, nickname: member.nickname, boughtIn: 0, cashedOut: 0,
+          stack: inHand?.stack ?? member.stack, committed: inHand?.committed ?? 0, profitLoss: null,
+        };
+        balances.set(entry.playerId, balance);
+      }
+      if (entry.type === 'cash-out') balance.cashedOut += entry.amount;
+      else balance.boughtIn += entry.amount;
+    }
+    for (const balance of balances.values()) {
+      if (!active) balance.profitLoss = balance.stack + balance.cashedOut - balance.boughtIn;
+    }
+    return [...balances.values()];
+  }
 
-    const key = `${memberId}:${command.requestId}`;
+  execute(memberId: string, command: RoomCommand): void {
+    const member = this.#members.get(memberId);
+    if (!member?.admitted) throw new RoomError('The host must approve your seat first.', 403);
+
+    const key = memberId + ':' + command.requestId;
     const payload = JSON.stringify(command);
     const previous = this.#accepted.get(key);
     if (previous !== undefined) {
@@ -93,29 +167,44 @@ export class Room {
     if (command.expectedVersion !== this.#version) {
       throw new RoomError('The table has changed. Try again with the current state.', 409);
     }
-    if (command.type !== 'act' && member.id !== this.#host.id) {
-      throw new RoomError('Only the host can do that.', 403);
-    }
 
     switch (command.type) {
       case 'approve':
       case 'decline':
-        if (!this.#guest || this.#guest.seat !== null || this.#guest.id !== command.guestId) {
-          throw new RoomError('That request is no longer pending.', 409);
+        this.#requireHost(member);
+        this.#resolveJoin(command.guestId, command.type === 'approve');
+        break;
+      case 'approve-buy-in':
+      case 'decline-buy-in':
+        this.#requireHost(member);
+        this.#resolveBuyIn(command.playerId, command.type === 'approve-buy-in');
+        break;
+      case 'take-seat':
+        if (member.seat !== null) throw new RoomError('You already have a seat.', 409);
+        if (!this.#hasUnreservedSeat()) throw new RoomError('There are no unreserved seats.', 409);
+        member.seat = this.#openSeat();
+        break;
+      case 'request-buy-in':
+        this.#requestBuyIn(member);
+        break;
+      case 'sit-out':
+        this.#setSitOut(member, command.sitOut);
+        break;
+      case 'cash-out':
+        this.#requireSeat(member);
+        if (this.#activeHand()) {
+          member.leaving = true;
+          member.buyInRequested = false;
+        } else {
+          this.#cashOut(member);
         }
-        if (command.type === 'approve') this.#guest.seat = 1;
-        else this.#guest = null;
         break;
       case 'deal':
+        this.#requireHost(member);
         this.#deal();
         break;
       case 'act':
-        if (!this.#hand || this.#hand.id !== command.handId) throw new RoomError('That hand has ended.', 409);
-        try {
-          this.#hand = applyAction(this.#hand, member.id, command.action);
-        } catch (error) {
-          throw new RoomError(error instanceof Error ? error.message : 'Invalid action.');
-        }
+        this.#act(member, command);
         break;
     }
 
@@ -125,22 +214,135 @@ export class Room {
     if (this.#accepted.size > rememberedCommands) this.#accepted.delete(this.#accepted.keys().next().value!);
   }
 
-  #deal(): void {
-    if (this.#guest?.seat !== 1) throw new RoomError('Approve a guest before dealing.', 409);
-    const previous = this.#hand;
-    if (previous && previous.street !== 'complete') throw new RoomError('The current hand is still in progress.', 409);
-    const players = previous?.players.map(({ id, seat, stack }) => ({ id, seat, stack })) ?? [
-      { id: this.#host.id, seat: 0, stack: startingStack },
-      { id: this.#guest.id, seat: 1, stack: startingStack },
-    ];
-    if (players.some((player) => player.stack === 0)) throw new RoomError('A player is out of chips.', 409);
+  #requireHost(member: Member): void {
+    if (member !== this.#host) throw new RoomError('Only the host can do that.', 403);
+  }
 
-    const positions = previous && nextPositions(players, previous.positions.bigBlind);
-    this.#hand = createHand({
-      id: randomUUID(), players, smallBlind, bigBlind, deck: createShuffledDeck(),
-      button: positions ? positions.button : 0,
-      ...(positions ? { positions } : {}),
+  #requireSeat(member: Member): void {
+    if (member.seat === null) throw new RoomError('Take a seat first.', 409);
+    if (member.leaving) throw new RoomError('Your cash-out is already queued.', 409);
+  }
+
+  #resolveJoin(guestId: string, approved: boolean): void {
+    const guest = this.#members.get(guestId);
+    if (!guest || guest.admitted) throw new RoomError('That request is no longer pending.', 409);
+    if (approved) {
+      guest.seat = this.#openSeat();
+      guest.admitted = true;
+    } else {
+      this.#members.delete(guestId);
+    }
+  }
+
+  #requestBuyIn(member: Member): void {
+    this.#requireSeat(member);
+    if (member.stack > 0) throw new RoomError('You already have chips at the table.', 409);
+    if (member.buyInRequested) throw new RoomError('Your buy-in is already pending.', 409);
+    if (member === this.#host && !this.#activeHand()) this.#fund(member);
+    else member.buyInRequested = true;
+  }
+
+  #resolveBuyIn(playerId: string, approved: boolean): void {
+    const member = this.#members.get(playerId);
+    if (!member?.buyInRequested) throw new RoomError('That buy-in is no longer pending.', 409);
+    if (approved) {
+      if (this.#activeHand()) throw new RoomError('Approve buy-ins between hands.', 409);
+      this.#fund(member);
+    } else {
+      member.buyInRequested = false;
+    }
+  }
+
+  #fund(member: Member): void {
+    const rebuy = this.#ledger.some((entry) => entry.playerId === member.id && entry.type !== 'cash-out');
+    this.#record(member, this.#host, rebuy ? 'rebuy' : 'buy-in', buyIn);
+    member.stack = buyIn;
+    member.entry = this.#hand ? 'waiting' : 'ready';
+    member.buyInRequested = false;
+  }
+
+  #record(member: Member, actor: Member, type: LedgerEntry['type'], amount: number): void {
+    this.#ledger.push({
+      id: randomUUID(), playerId: member.id, actorId: actor.id, type, amount,
+      timestamp: new Date().toISOString(),
     });
+  }
+
+  #setSitOut(member: Member, sitOut: boolean): void {
+    this.#requireSeat(member);
+    if (member.stack === 0) throw new RoomError('Buy in before changing your play status.', 409);
+    if (sitOut) member.entry = 'out';
+    else if (member.entry === 'out') member.entry = this.#hand ? 'waiting' : 'ready';
+  }
+
+  #cashOut(member: Member): void {
+    if (member.stack > 0) this.#record(member, member, 'cash-out', member.stack);
+    member.stack = 0;
+    member.seat = null;
+    member.entry = 'out';
+    member.buyInRequested = false;
+    member.leaving = false;
+  }
+
+  #planDeal(): DealPlan | null {
+    if (this.#activeHand()) return null;
+    const available = this.#seats().filter((member) => member.stack > 0 && member.entry !== 'out' && !member.leaving);
+    if (available.length < 2) return null;
+
+    const previous = this.#hand;
+    const ready = available.filter((member) => member.entry === 'ready');
+    if (!previous || ready.length === 0) {
+      return { players: available, positions: firstPositions(available, available[0]!.seat) };
+    }
+
+    const next = clockwise(available, previous.positions.bigBlind);
+    const bigBlindSeat = next[0]!;
+    if (ready.length === 1 && bigBlindSeat === ready[0]) {
+      // Let a waiting player post the big blind when the alternative is a stopped table.
+      const entrant = next.find((member) => member.entry === 'waiting')!;
+      return {
+        players: [ready[0]!, entrant],
+        positions: { button: ready[0]!.seat, smallBlind: ready[0]!.seat, bigBlind: entrant.seat },
+      };
+    }
+
+    const players = bigBlindSeat.entry === 'waiting' ? [...ready, bigBlindSeat] : ready;
+    return { players, positions: nextPositions(players, previous.positions.bigBlind) };
+  }
+
+  #deal(): void {
+    const plan = this.#planDeal();
+    if (!plan) {
+      if (this.#activeHand()) throw new RoomError('The current hand is still in progress.', 409);
+      throw new RoomError('At least two players need chips and must be ready to play.', 409);
+    }
+    const { players, positions } = plan;
+    const hand = createHand({
+      id: randomUUID(), players: players.map(({ id, seat, stack }) => ({ id, seat, stack })),
+      smallBlind, bigBlind, deck: createShuffledDeck(), button: positions.button, positions,
+    });
+    for (const player of players) this.#members.get(player.id)!.entry = 'ready';
+    this.#hand = hand;
     this.#handNumber++;
+    if (hand.street === 'complete') this.#settle(hand);
+  }
+
+  #act(member: Member, command: Extract<RoomCommand, { type: 'act' }>): void {
+    if (!this.#hand || this.#hand.id !== command.handId) throw new RoomError('That hand has ended.', 409);
+    let hand: HandState;
+    try {
+      hand = applyAction(this.#hand, member.id, command.action);
+    } catch (error) {
+      throw new RoomError(error instanceof Error ? error.message : 'Invalid action.');
+    }
+    this.#hand = hand;
+    if (hand.street === 'complete') this.#settle(hand);
+  }
+
+  #settle(hand: HandState): void {
+    for (const player of hand.players) this.#members.get(player.id)!.stack = player.stack;
+    for (const member of this.#members.values()) {
+      if (member.leaving) this.#cashOut(member);
+    }
   }
 }

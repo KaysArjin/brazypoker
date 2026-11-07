@@ -39,7 +39,7 @@ button:disabled { opacity: .52; cursor: default; }
 .inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .inline-form input { flex: 1 1 7rem; }
 .action-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
-.lobby { display: grid; gap: .65rem; margin-bottom: 1rem; }
+.lobby { display: grid; gap: .65rem; margin-block: 1rem; }
 .invite { display: grid; gap: .35rem; }
 .invite span:empty { display: none; }
 .approval { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
@@ -55,6 +55,18 @@ button:disabled { opacity: .52; cursor: default; }
 }
 .seat { width: min(100%, 18rem); padding: .65rem .75rem; background: #112b25; border: 1px solid var(--line); border-radius: .55rem; }
 .seat.acting { border-color: var(--gold); }
+.opponents {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  justify-items: center;
+  align-items: start;
+  gap: .45rem;
+  width: 100%;
+  padding: .2rem;
+}
+.opponents .seat { max-width: 14rem; }
+.opponents .seat-info { flex-wrap: wrap; column-gap: .55rem; row-gap: .1rem; }
+.opponents .card { width: 1.8rem; font-size: .8rem; }
 .seat-info { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
 .seat-info strong { overflow-wrap: anywhere; }
 .seat-info > span { white-space: nowrap; }
@@ -81,7 +93,23 @@ button:disabled { opacity: .52; cursor: default; }
 .card-back { background: #345b4e; border: 2px solid #88a196; }
 .pot { font-weight: 700; }
 .outcome { min-height: 1.4rem; color: var(--gold); font-weight: 650; }
-.betting, .deal-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: .75rem; }
+.pot-results { list-style: none; margin: 0; padding: 0; font-size: .875rem; }
+.betting, .deal-controls, .seat-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: .75rem; }
 .betting form { flex: 1 1 15rem; }
 .betting input { max-width: 7rem; }
-.table + p, .bust { margin-top: .75rem; }
+.ledger { margin-top: 1rem; }
+.ledger summary { cursor: pointer; font-weight: 650; }
+.ledger p, .ledger-scroll, .transactions { margin-top: .7rem; }
+.ledger-scroll { overflow-x: auto; }
+.ledger table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.ledger th, .ledger td { padding: .45rem .5rem; border-bottom: 1px solid var(--line); text-align: right; }
+.ledger th:first-child { text-align: left; overflow-wrap: anywhere; min-width: 6rem; }
+.transactions ul { list-style: none; margin: .4rem 0 0; padding: 0; }
+.transactions li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .35rem .75rem; padding: .3rem 0; }
+
+@media (max-width: 40rem) {
+  .opponents { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 13rem; overflow: auto; }
+  .opponents:has(.seat:only-child) { grid-template-columns: 1fr; }
+  .opponents .seat { padding: .45rem; }
+  .opponents .seat-info { font-size: .875rem; }
+}

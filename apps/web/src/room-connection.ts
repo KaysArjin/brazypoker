@@ -41,7 +41,7 @@ export function useRoom(roomId: string) {
 
   async function send(operation: RoomOperation) {
     const socket = socketRef.current;
-    if (!socket?.connected || connection !== 'connected' || view?.status !== 'seated' || sending.current) return;
+    if (!socket?.connected || connection !== 'connected' || view?.status !== 'admitted' || sending.current) return;
     const command: RoomCommand = {
       ...operation, requestId: crypto.randomUUID(), expectedVersion: view.version,
     };

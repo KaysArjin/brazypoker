@@ -1,30 +1,61 @@
 import type { Action, playerView } from '@brazypoker/engine';
 
-interface Player {
+export interface Player {
   id: string;
   nickname: string;
   seat: number;
   stack: number;
+  status: 'ready' | 'waiting-for-blind' | 'sitting-out' | 'needs-chips' | 'leaving';
+  buyInRequested: boolean;
+}
+
+interface Request { id: string; nickname: string }
+
+export interface LedgerEntry {
+  id: string;
+  playerId: string;
+  actorId: string;
+  type: 'buy-in' | 'rebuy' | 'cash-out';
+  amount: number;
+  timestamp: string;
+}
+
+export interface LedgerBalance {
+  playerId: string;
+  nickname: string;
+  boughtIn: number;
+  cashedOut: number;
+  stack: number;
+  committed: number;
+  profitLoss: number | null;
 }
 
 export type RoomView =
   | { status: 'pending' }
   | {
-      status: 'seated';
+      status: 'admitted';
       version: number;
       viewerId: string;
       isHost: boolean;
       players: Player[];
-      request: { id: string; nickname: string } | null;
+      joinRequests: Request[];
+      buyInRequests: Request[];
+      ledger: { balances: LedgerBalance[]; entries: LedgerEntry[] };
+      seatLimit: number;
+      canDeal: boolean;
+      canTakeSeat: boolean;
       smallBlind: number;
       bigBlind: number;
-      startingStack: number;
+      buyIn: number;
       handNumber: number;
       hand: ReturnType<typeof playerView> | null;
     };
 
 export type RoomOperation =
   | { type: 'approve' | 'decline'; guestId: string }
+  | { type: 'approve-buy-in' | 'decline-buy-in'; playerId: string }
+  | { type: 'take-seat' | 'request-buy-in' | 'cash-out' }
+  | { type: 'sit-out'; sitOut: boolean }
   | { type: 'deal' }
   | { type: 'act'; handId: string; action: Action };
 

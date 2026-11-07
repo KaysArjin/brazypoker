@@ -47,7 +47,7 @@ function actionFrom(value: unknown): Action {
 }
 
 export function commandFrom(input: unknown): RoomCommand {
-  const { type, requestId, expectedVersion, guestId, handId, action } = fields(input);
+  const { type, requestId, expectedVersion, guestId, playerId, handId, action, sitOut } = fields(input);
   if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
     throw new RoomError('Invalid table version.');
   }
@@ -56,6 +56,15 @@ export function commandFrom(input: unknown): RoomCommand {
     case 'approve':
     case 'decline':
       return { ...metadata, type, guestId: identifier(guestId) };
+    case 'approve-buy-in':
+    case 'decline-buy-in':
+      return { ...metadata, type, playerId: identifier(playerId) };
+    case 'sit-out':
+      if (typeof sitOut !== 'boolean') throw new RoomError('Invalid sit-out preference.');
+      return { ...metadata, type, sitOut };
+    case 'take-seat':
+    case 'request-buy-in':
+    case 'cash-out':
     case 'deal':
       return { ...metadata, type };
     case 'act':
