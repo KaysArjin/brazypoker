@@ -190,6 +190,18 @@ describe('settlement', () => {
     expect(state.payouts).toEqual({ p2: 17, p0: 16 });
     expect(state.players.map((p) => p.stack)).toEqual([105, 89, 106]);
   });
+  it('splits one pot evenly when folded contributions create two odd layers', () => {
+    const deck = rigged('2c 3c 4c 5c 6c 7c 8c 9c Tc Jc 2d As Ks Qs 3d Js 4d Ts');
+    let state = hand([100, 100, 100, 100, 100], deck, 1);
+    state = callOrCheck(callOrCheck(state)); // p3 and p4 limp
+    state = act(act(state, { type: 'fold' }), { type: 'fold' }); // p0 and p1 fold
+    state = callOrCheck(state); // p2 checks the big blind
+    state = act(state, { type: 'raise', to: 11 });
+    state = callOrCheck(state);
+    state = finish(act(state, { type: 'fold' })); // p4 folds the flop
+    expect(state.pots).toEqual([{ amount: 62, eligible: ['p2', 'p3'], winners: ['p2', 'p3'] }]);
+    expect(state.payouts).toEqual({ p2: 31, p3: 31 });
+  });
   it('rejects actions after settlement', () => {
     expect(() => act(finish(hand()), { type: 'check' })).toThrow();
   });

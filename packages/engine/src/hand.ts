@@ -116,13 +116,22 @@ function refundUncalled(state: HandState): void {
 
 export function buildPots(players: readonly Pick<Player, 'id' | 'committed' | 'folded'>[]): Pot[] {
   const levels = [...new Set(players.map((player) => player.committed).filter((amount) => amount > 0))].sort((a, b) => a - b);
+  const pots: Pot[] = [];
   let previous = 0;
-  return levels.map((level) => {
+  for (const level of levels) {
     const contributors = players.filter((player) => player.committed >= level);
     const amount = (level - previous) * contributors.length;
     previous = level;
-    return { amount, eligible: contributors.filter((player) => !player.folded).map((player) => player.id), winners: [] };
-  });
+    const eligible = contributors.filter((player) => !player.folded).map((player) => player.id);
+    const last = pots.at(-1);
+    // Folded contributions may change the amount without creating a separate pot.
+    if (last && last.eligible.length === eligible.length && eligible.every((id, index) => id === last.eligible[index])) {
+      last.amount += amount;
+    } else {
+      pots.push({ amount, eligible, winners: [] });
+    }
+  }
+  return pots;
 }
 
 function settle(state: HandState): void {
