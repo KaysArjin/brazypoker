@@ -1,13 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
-  applyAction, clockwise, createHand, firstPositions, nextPositions, playerView,
-  type HandState, type Positions, type SeatedPlayer,
+  applyAction, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView,
+  type Action, type HandState, type Positions, type SeatedPlayer,
 } from '@brazypoker/engine';
 import type { LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
 import { RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
-const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0 };
+const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0 };
 const seatLimit = 9;
 const memberLimit = 64;
 const rememberedCommands = 256;
@@ -45,6 +45,12 @@ export class Room {
   #handNumber = 0;
   #hand: HandState | null = null;
   #settings = { ...defaultSettings };
+  #ended = false;
+  #paused = false;
+  #handTurnSeconds = 0;
+  #deadline: number | null = null;
+  #pausedRemaining: number | null = null;
+  #lastTimeout: { playerId: string; action: 'check' | 'fold' } | null = null;
 
   constructor(nickname: string) {
     this.#host = newMember(nickname, 0);
@@ -53,6 +59,10 @@ export class Room {
 
   get hostToken(): string {
     return this.#host.token;
+  }
+
+  get turnDeadline(): number | null {
+    return this.#deadline;
   }
 
   authenticate(token: string | undefined): string | undefined {
@@ -64,6 +74,7 @@ export class Room {
 
   join(nickname: string, token: string | undefined): string {
     if (token && this.authenticate(token)) return token;
+    if (this.#ended) throw new RoomError('This session has ended.', 409);
     const members = [...this.#members.values()];
     if (!this.#hasUnreservedSeat()) throw new RoomError('All seats are occupied or requested.', 409);
     if (members.length >= memberLimit) throw new RoomError('This room has reached its player limit.', 409);
@@ -106,7 +117,7 @@ export class Room {
   view(memberId: string): RoomView | null {
     const member = this.#members.get(memberId);
     if (!member) return null;
-    if (!member.admitted) return { status: 'pending' };
+    if (!member.admitted) return { status: this.#ended ? 'closed' : 'pending' };
 
     const isHost = member === this.#host;
     const members = [...this.#members.values()];
@@ -129,8 +140,15 @@ export class Room {
         ? [] : [{ ...request(entry), amount: entry.buyInRequest }]) : [],
       ledger: { balances: this.#balances(active), entries: [...this.#ledger] },
       seatLimit, canDeal: isHost && this.#planDeal() !== null,
-      canTakeSeat: member.seat === null && this.#hasUnreservedSeat(),
+      canTakeSeat: !this.#ended && member.seat === null && this.#hasUnreservedSeat(),
       settings: { ...this.#settings }, denominationLocked: this.#denominationLocked(), handNumber: this.#handNumber,
+      ended: this.#ended,
+      clock: {
+        turnSeconds: active ? this.#handTurnSeconds : this.#settings.turnSeconds,
+        paused: this.#paused, deadline: this.#deadline,
+        remainingMs: this.#deadline === null ? this.#pausedRemaining : Math.max(0, this.#deadline - Date.now()),
+      },
+      lastTimeout: this.#lastTimeout,
       hand: this.#hand && playerView(this.#hand, member.id),
     };
   }
@@ -157,7 +175,7 @@ export class Room {
     return [...balances.values()];
   }
 
-  execute(memberId: string, command: RoomCommand): void {
+  execute(memberId: string, command: RoomCommand, now = Date.now()): void {
     const member = this.#members.get(memberId);
     if (!member?.admitted) throw new RoomError('The host must approve your seat first.', 403);
 
@@ -168,6 +186,7 @@ export class Room {
       if (previous !== payload) throw new RoomError('This request ID was already used.');
       return;
     }
+    if (this.#ended) throw new RoomError('This session has ended.', 409);
     if (command.expectedVersion !== this.#version) {
       throw new RoomError('The table has changed. Try again with the current state.', 409);
     }
@@ -212,10 +231,35 @@ export class Room {
         break;
       case 'deal':
         this.#requireHost(member);
-        this.#deal();
+        this.#deal(now);
         break;
       case 'act':
-        this.#act(member, command);
+        if (this.#paused) throw new RoomError('The table is paused.', 409);
+        if (this.#deadline !== null && now >= this.#deadline) throw new RoomError('That turn has expired.', 409);
+        if (!this.#hand || this.#hand.id !== command.handId) throw new RoomError('That hand has ended.', 409);
+        this.#act(this.#hand, member.id, command.action, now);
+        this.#lastTimeout = null;
+        break;
+      case 'pause':
+        this.#requireHost(member);
+        if (this.#paused) throw new RoomError('The table is already paused.', 409);
+        this.#paused = true;
+        this.#pausedRemaining = this.#deadline === null ? null : Math.max(0, this.#deadline - now);
+        this.#deadline = null;
+        break;
+      case 'resume':
+        this.#requireHost(member);
+        if (!this.#paused) throw new RoomError('The table is already running.', 409);
+        this.#paused = false;
+        this.#deadline = this.#pausedRemaining === null ? null : now + this.#pausedRemaining;
+        this.#pausedRemaining = null;
+        break;
+      case 'end-session':
+        this.#requireHost(member);
+        if (this.#activeHand()) throw new RoomError('End the session after the hand settles.', 409);
+        for (const entry of this.#seats()) this.#cashOut(entry, member);
+        this.#ended = true;
+        this.#paused = false;
         break;
     }
 
@@ -223,6 +267,16 @@ export class Room {
     this.#version++;
     this.#accepted.set(key, payload);
     if (this.#accepted.size > rememberedCommands) this.#accepted.delete(this.#accepted.keys().next().value!);
+  }
+
+  expireTurn(now = Date.now()): boolean {
+    const hand = this.#activeHand();
+    if (!hand?.actor || this.#deadline === null || now < this.#deadline) return false;
+    const type = legalActions(hand, hand.actor).check ? 'check' : 'fold';
+    this.#act(hand, hand.actor, { type }, now);
+    this.#lastTimeout = { playerId: hand.actor, action: type };
+    this.#version++;
+    return true;
   }
 
   #requireHost(member: Member): void {
@@ -286,8 +340,8 @@ export class Room {
     else if (member.entry === 'out') member.entry = this.#hand ? 'waiting' : 'ready';
   }
 
-  #cashOut(member: Member): void {
-    if (member.stack > 0) this.#record(member, member, 'cash-out', member.stack);
+  #cashOut(member: Member, actor = member): void {
+    if (member.stack > 0) this.#record(member, actor, 'cash-out', member.stack);
     member.stack = 0;
     member.seat = null;
     member.entry = 'out';
@@ -296,7 +350,7 @@ export class Room {
   }
 
   #planDeal(): DealPlan | null {
-    if (this.#activeHand()) return null;
+    if (this.#activeHand() || this.#paused || this.#ended) return null;
     const available = this.#seats().filter((member) => member.stack > 0 && member.entry !== 'out' && !member.leaving);
     if (available.length < 2) return null;
 
@@ -321,14 +375,15 @@ export class Room {
     return { players, positions: nextPositions(players, previous.positions.bigBlind) };
   }
 
-  #deal(): void {
+  #deal(now: number): void {
+    if (this.#paused) throw new RoomError('Resume the table before dealing.', 409);
     const plan = this.#planDeal();
     if (!plan) {
       if (this.#activeHand()) throw new RoomError('The current hand is still in progress.', 409);
       throw new RoomError('At least two players need chips and must be ready to play.', 409);
     }
     const { players, positions } = plan;
-    const { smallBlind, bigBlind, ante } = this.#settings;
+    const { smallBlind, bigBlind, ante, turnSeconds } = this.#settings;
     const hand = createHand({
       id: randomUUID(), players: players.map(({ id, seat, stack }) => ({ id, seat, stack })),
       smallBlind, bigBlind, ante, deck: createShuffledDeck(), button: positions.button, positions,
@@ -336,19 +391,26 @@ export class Room {
     for (const player of players) this.#members.get(player.id)!.entry = 'ready';
     this.#hand = hand;
     this.#handNumber++;
+    this.#lastTimeout = null;
+    this.#handTurnSeconds = turnSeconds;
     if (hand.street === 'complete') this.#settle(hand);
+    this.#startTurn(now);
   }
 
-  #act(member: Member, command: Extract<RoomCommand, { type: 'act' }>): void {
-    if (!this.#hand || this.#hand.id !== command.handId) throw new RoomError('That hand has ended.', 409);
+  #act(current: HandState, playerId: string, action: Action, now: number): void {
     let hand: HandState;
     try {
-      hand = applyAction(this.#hand, member.id, command.action);
+      hand = applyAction(current, playerId, action);
     } catch (error) {
       throw new RoomError(error instanceof Error ? error.message : 'Invalid action.');
     }
     this.#hand = hand;
     if (hand.street === 'complete') this.#settle(hand);
+    this.#startTurn(now);
+  }
+
+  #startTurn(now: number): void {
+    this.#deadline = this.#activeHand() && this.#handTurnSeconds > 0 ? now + this.#handTurnSeconds * 1000 : null;
   }
 
   #settle(hand: HandState): void {

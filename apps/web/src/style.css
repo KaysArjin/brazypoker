@@ -46,6 +46,10 @@ button:disabled { opacity: .52; cursor: default; }
 .settings-form > button, .settings-form > select, .display-preference > select { justify-self: start; max-width: 100%; }
 .settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .6rem; }
 .settings-fields > div { display: grid; gap: .3rem; }
+.check-label { display: flex; align-items: center; gap: .5rem; }
+.check-label input { min-height: 0; width: 1.1rem; height: 1.1rem; accent-color: var(--gold); }
+.turn-seconds { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.turn-seconds input { width: 6rem; }
 .invite { display: grid; gap: .35rem; }
 .invite span:empty { display: none; }
 .approval { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
@@ -99,6 +103,7 @@ button:disabled { opacity: .52; cursor: default; }
 .card-back { background: #345b4e; border: 2px solid #88a196; }
 .pot { font-weight: 700; }
 .outcome { min-height: 1.4rem; color: var(--gold); font-weight: 650; }
+.turn-clock { font-variant-numeric: tabular-nums; font-weight: 650; }
 .pot-results { list-style: none; margin: 0; padding: 0; font-size: .875rem; }
 .betting, .deal-controls, .seat-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: .75rem; }
 .betting form { flex: 1 1 15rem; }

@@ -59,11 +59,15 @@ function settingsFrom(input: unknown): TableSettings {
   const bigBlind = chipAmount(settings.bigBlind, 'Big blind');
   const ante = chipAmount(settings.ante, 'Ante', 0);
   const buyIn = chipAmount(settings.buyIn, 'Buy-in');
-  const { precision } = settings;
+  const { precision, turnSeconds } = settings;
   if (precision !== 0 && precision !== 2) throw new RoomError('Choose a supported denomination.');
+  if (typeof turnSeconds !== 'number' || !Number.isInteger(turnSeconds)
+    || (turnSeconds !== 0 && (turnSeconds < 5 || turnSeconds > 180))) {
+    throw new RoomError('Turn time must be off or between 5 and 180 seconds.');
+  }
   if (smallBlind > bigBlind) throw new RoomError('The small blind cannot exceed the big blind.');
   if (buyIn < bigBlind + ante) throw new RoomError('The buy-in must cover the big blind and ante.');
-  return { smallBlind, bigBlind, ante, buyIn, precision };
+  return { smallBlind, bigBlind, ante, buyIn, precision, turnSeconds };
 }
 
 export function commandFrom(input: unknown): RoomCommand {
@@ -87,6 +91,9 @@ export function commandFrom(input: unknown): RoomCommand {
     case 'take-seat':
     case 'request-buy-in':
     case 'cash-out':
+    case 'pause':
+    case 'resume':
+    case 'end-session':
     case 'deal':
       return { ...metadata, type };
     case 'act':

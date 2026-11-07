@@ -5,6 +5,7 @@ import { chips } from './chips';
 import { Ledger } from './ledger';
 import { useRoom } from './room-connection';
 import { SettingsForm } from './settings';
+import { TurnClock } from './turn-clock';
 
 type SeatedView = Extract<RoomView, { status: 'admitted' }>;
 type Hand = NonNullable<SeatedView['hand']>;
@@ -158,6 +159,11 @@ function Board({ view, precision }: { view: SeatedView; precision: number }) {
           <div key={id}>{playerName(id)} wins {chips(amount, precision)}</div>
         ))}
       </div>
+      {view.lastTimeout && <p className="muted" role="status">
+        {playerName(view.lastTimeout.playerId)} ran out of time and {view.lastTimeout.action === 'check' ? 'checked' : 'folded'}.
+      </p>}
+      {view.clock.remainingMs !== null && <TurnClock key={`${hand?.id}:${hand?.version}:${view.clock.deadline}`}
+        remainingMs={view.clock.remainingMs} paused={view.clock.paused} />}
       {hand?.showdown && hand.pots.length > 1 && (
         <ul className="pot-results muted">
           {hand.pots.map(({ amount, winners }, index) => (
@@ -281,6 +287,7 @@ function PokerRoom({ roomId }: { roomId: string }) {
   if (!view) return <p role="status">{connection === 'connecting' ? 'Connecting to room…' : 'Trying to connect…'}</p>;
   const disconnected = connection !== 'connected';
   if (view.status === 'pending') return <p role="status">{disconnected ? 'Reconnecting…' : 'Waiting for host approval.'}</p>;
+  if (view.status === 'closed') return <p role="status">This session has ended. <a href="/">Create a room</a></p>;
 
   const { hand, settings } = view;
   const precision = wholeChips ? 0 : settings.precision;
@@ -290,6 +297,7 @@ function PokerRoom({ roomId }: { roomId: string }) {
   const betweenHands = !hand || hand.street === 'complete';
   const controls = { view, precision, disabled, betweenHands, send: (operation: RoomOperation) => void send(operation) };
   const requests = view.joinRequests.length + view.buyInRequests.length;
+  const { paused, turnSeconds } = view.clock;
   const stakes = !betweenHands && hand ? hand : settings;
   const pendingStakes = !betweenHands && hand && (
     hand.smallBlind !== settings.smallBlind || hand.bigBlind !== settings.bigBlind || hand.ante !== settings.ante
@@ -299,11 +307,14 @@ function PokerRoom({ roomId }: { roomId: string }) {
     <>
       <p className="room-info muted">No-limit Hold’em · Blinds {chips(stakes.smallBlind, precision)}/{chips(stakes.bigBlind, precision)}{stakes.ante > 0 && ` · Ante ${chips(stakes.ante, precision)}`} · {view.players.length}/{view.seatLimit} seats</p>
       {pendingStakes && <p className="room-info muted">Next hand · Blinds {chips(settings.smallBlind, precision)}/{chips(settings.bigBlind, precision)} · Ante {chips(settings.ante, precision)}</p>}
-      {view.isHost && hand && requests > 0 && <p className="room-info"><a href="#host-controls">Review {requests} {requests === 1 ? 'request' : 'requests'}</a></p>}
+      {!betweenHands && turnSeconds !== settings.turnSeconds && <p className="room-info muted">Next hand · Timer {settings.turnSeconds > 0 ? `${settings.turnSeconds}s per turn` : 'off'}</p>}
+      {view.isHost && !view.ended && hand && requests > 0 && <p className="room-info"><a href="#host-controls">Review {requests} {requests === 1 ? 'request' : 'requests'}</a></p>}
       {disconnected && <p role="status" className="connection">Reconnecting to the room…</p>}
-      {(view.isHost || settings.precision > 0) && (
+      {view.ended && <p role="status" className="connection">Session ended. <a href="/">Create a room</a></p>}
+      {paused && <p role="status" className="connection">Table paused.</p>}
+      {((view.isHost && !view.ended) || settings.precision > 0) && (
         <details className="panel table-settings">
-          <summary>{view.isHost ? 'Table settings' : 'Chip display'}</summary>
+          <summary>{view.isHost && !view.ended ? 'Table settings' : 'Chip display'}</summary>
           {settings.precision > 0 && <div className="display-preference">
             <label htmlFor="chip-display">Show amounts as</label>
             <select id="chip-display" value={wholeChips ? 'whole' : 'decimal'} onChange={(event) => {
@@ -315,11 +326,11 @@ function PokerRoom({ roomId }: { roomId: string }) {
               <option value="whole">Whole chips</option>
             </select>
           </div>}
-          {view.isHost && <SettingsForm key={JSON.stringify(settings)} settings={settings} locked={view.denominationLocked}
+          {view.isHost && !view.ended && <SettingsForm key={JSON.stringify(settings)} settings={settings} locked={view.denominationLocked}
             disabled={disabled} send={controls.send} />}
         </details>
       )}
-      {view.isHost && !hand && <HostControls {...controls} />}
+      {view.isHost && !view.ended && !hand && <HostControls {...controls} />}
       <section className="table" aria-label="Poker table">
         {opponents.length > 0 ? (
           <div className="opponents" role="region" aria-label="Other seats" tabIndex={0}>
@@ -329,17 +340,21 @@ function PokerRoom({ roomId }: { roomId: string }) {
         <Board view={view} precision={precision} />
         {own && <Seat player={own} hand={hand} precision={precision} own />}
       </section>
-      {view.isHost && betweenHands && <div className="deal-controls">
-        <button disabled={disabled || !view.canDeal} onClick={() => void send({ type: 'deal' })}>{hand ? 'Deal next hand' : 'Deal hand'}</button>
-        {!view.canDeal && <p className="muted">At least two players need chips and must be ready to play.</p>}
+      {view.isHost && !view.ended && <div className="deal-controls">
+        {betweenHands && <button disabled={disabled || !view.canDeal} onClick={() => void send({ type: 'deal' })}>{hand ? 'Deal next hand' : 'Deal hand'}</button>}
+        <button className="secondary" disabled={disabled} onClick={() => void send({ type: paused ? 'resume' : 'pause' })}>{paused ? 'Resume table' : 'Pause table'}</button>
+        {betweenHands && <button className="secondary" disabled={disabled} onClick={() => {
+          if (window.confirm('End this session and cash out all stacks?')) void send({ type: 'end-session' });
+        }}>End session</button>}
+        {betweenHands && !paused && !view.canDeal && <p className="muted">At least two players need chips and must be ready to play.</p>}
       </div>}
       {hand?.actor === view.viewerId && (
-        <Betting key={`${hand.id}:${hand.version}:${precision}`} hand={hand} precision={precision} disabled={disabled} send={controls.send} />
+        <Betting key={`${hand.id}:${hand.version}:${precision}`} hand={hand} precision={precision} disabled={disabled || paused} send={controls.send} />
       )}
       {error && <p className="error" role="alert">{error}</p>}
-      <SeatControls {...controls} />
-      {view.isHost && hand && <HostControls {...controls} />}
-      <Ledger ledger={view.ledger} precision={precision} />
+      {!view.ended && <SeatControls {...controls} />}
+      {view.isHost && !view.ended && hand && <HostControls {...controls} />}
+      <Ledger ledger={view.ledger} precision={precision} ended={view.ended} />
     </>
   );
 }

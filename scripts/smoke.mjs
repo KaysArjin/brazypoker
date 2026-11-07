@@ -184,7 +184,7 @@ try {
       if (data.startsWith('0')) socket.send('40');
       if (data.startsWith('42')) {
         try {
-          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 2 }]);
+          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 3 }]);
           clearTimeout(timeout); resolve();
         } catch (error) { clearTimeout(timeout); reject(error); }
       }

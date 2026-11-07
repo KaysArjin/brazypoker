@@ -8,6 +8,7 @@ const port = Number(process.env.PORT ?? 3001);
 const secureCookies = process.env.COOKIE_SECURE === '1';
 const rooms = new Map<string, Room>();
 const roomLimit = 100;
+const timers = new Map<Room, { deadline: number; handle: NodeJS.Timeout }>();
 
 function sameOrigin(request: IncomingMessage): boolean {
   const { origin, host } = request.headers;
@@ -111,6 +112,30 @@ function broadcast(room: Room): void {
   }
 }
 
+function scheduleTurn(room: Room): void {
+  const existing = timers.get(room);
+  const deadline = room.turnDeadline;
+  if (existing?.deadline === deadline) return;
+  if (existing) {
+    clearTimeout(existing.handle);
+    timers.delete(room);
+  }
+  if (deadline === null) return;
+
+  const handle = setTimeout(() => {
+    if (timers.get(room)?.handle !== handle) return;
+    timers.delete(room);
+    try {
+      if (room.expireTurn()) broadcast(room);
+      scheduleTurn(room);
+    } catch (error) {
+      console.error(error);
+    }
+  }, Math.max(0, deadline - Date.now()));
+  handle.unref();
+  timers.set(room, { deadline, handle });
+}
+
 io.use((socket, next) => {
   const roomId: unknown = socket.handshake.auth.roomId;
   // Unbound sockets can check transport health. They never receive room state.
@@ -125,7 +150,7 @@ io.use((socket, next) => {
 });
 
 io.on('connection', (socket) => {
-  socket.emit('server:ready', { protocolVersion: 2 });
+  socket.emit('server:ready', { protocolVersion: 3 });
   const { room, memberId } = socket.data;
   if (!room || !memberId) return;
   const view = room.view(memberId);
@@ -138,8 +163,14 @@ io.on('connection', (socket) => {
   socket.on('room:command', (input, acknowledge) => {
     if (typeof acknowledge !== 'function') return;
     try {
-      room.execute(memberId, commandFrom(input));
+      const now = Date.now();
+      if (room.expireTurn(now)) {
+        broadcast(room);
+        scheduleTurn(room);
+      }
+      room.execute(memberId, commandFrom(input), now);
       broadcast(room);
+      scheduleTurn(room);
       acknowledge({ ok: true });
     } catch (error) {
       if (!(error instanceof RoomError)) console.error(error);

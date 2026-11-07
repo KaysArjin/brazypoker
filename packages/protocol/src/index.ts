@@ -17,6 +17,7 @@ export interface TableSettings {
   ante: number;
   buyIn: number;
   precision: 0 | 2;
+  turnSeconds: number;
 }
 
 export interface LedgerEntry {
@@ -40,6 +41,7 @@ export interface LedgerBalance {
 
 export type RoomView =
   | { status: 'pending' }
+  | { status: 'closed' }
   | {
       status: 'admitted';
       version: number;
@@ -54,6 +56,9 @@ export type RoomView =
       canTakeSeat: boolean;
       settings: TableSettings;
       denominationLocked: boolean;
+      ended: boolean;
+      clock: { turnSeconds: number; deadline: number | null; paused: boolean; remainingMs: number | null };
+      lastTimeout: { playerId: string; action: 'check' | 'fold' } | null;
       handNumber: number;
       hand: ReturnType<typeof playerView> | null;
     };
@@ -64,6 +69,7 @@ export type RoomOperation =
   | { type: 'take-seat' | 'request-buy-in' | 'cash-out' }
   | { type: 'sit-out'; sitOut: boolean }
   | { type: 'update-settings'; settings: TableSettings }
+  | { type: 'pause' | 'resume' | 'end-session' }
   | { type: 'deal' }
   | { type: 'act'; handId: string; action: Action };
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createDeck, type Action, type Card } from '@brazypoker/engine';
 import type { RoomOperation } from '@brazypoker/protocol';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Room } from '../src/room.js';
 import { commandFrom } from '../src/room-input.js';
 
@@ -56,6 +56,7 @@ function riggedDeck(prefix: string): Card[] {
 
 describe('room seats and ledger', () => {
   beforeEach(() => shuffle.mockReset().mockImplementation(createDeck));
+  afterEach(() => vi.useRealTimers());
 
   it('locks denomination and honors the original amount on a pending buy-in', () => {
     const room = new Room('Host');
@@ -88,6 +89,68 @@ describe('room seats and ledger', () => {
     foldToWinner(room, host);
     send(room, host, { type: 'deal' });
     expect(view(room, host).hand).toMatchObject({ smallBlind: 15, bigBlind: 30, ante: 2, currentBet: 30 });
+  });
+
+  it('pauses a turn, resumes its remaining time, and applies the next timer setting on the next deal', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1000);
+    const { room, host, players } = table(2);
+    const guest = players[1]!;
+    const settings = { ...view(room, host).settings, turnSeconds: 5 };
+    send(room, host, { type: 'update-settings', settings });
+    send(room, host, { type: 'deal' });
+    vi.setSystemTime(2000);
+    act(room, host, { type: 'call' });
+    expect(room.turnDeadline).toBe(7000);
+    vi.setSystemTime(4000);
+    send(room, host, { type: 'pause' });
+    expect(view(room, guest).clock).toMatchObject({ deadline: null, remainingMs: 3000, paused: true });
+    expect(() => act(room, host, { type: 'check' })).toThrow('paused');
+    expect(() => send(room, guest, { type: 'resume' })).toThrow('Only the host');
+    vi.setSystemTime(25_000);
+    expect(room.expireTurn()).toBe(false);
+    send(room, host, { type: 'update-settings', settings: { ...settings, turnSeconds: 0 } });
+    send(room, host, { type: 'resume' });
+    expect(room.turnDeadline).toBe(28_000);
+    vi.setSystemTime(27_999);
+    expect(room.expireTurn()).toBe(false);
+    vi.setSystemTime(28_000);
+    expect(() => act(room, host, { type: 'check' })).toThrow('expired');
+    expect(room.expireTurn()).toBe(true);
+    expect(room.expireTurn()).toBe(false);
+    expect(view(room, host).lastTimeout).toEqual({ playerId: guest, action: 'check' });
+    expect(view(room, host).hand?.street).toBe('flop');
+    expect(room.turnDeadline).toBe(33_000);
+    foldToWinner(room, host);
+    send(room, host, { type: 'deal' });
+    expect(room.turnDeadline).toBeNull();
+  });
+
+  it('folds an expired call and closes the session with exactly one cash-out per funded seat', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1000);
+    const { room, host, players } = table(2);
+    const guest = players[1]!;
+    send(room, host, { type: 'update-settings', settings: { ...view(room, host).settings, turnSeconds: 5 } });
+    send(room, host, { type: 'deal' });
+    expect(() => send(room, host, { type: 'end-session' })).toThrow('after the hand');
+    vi.setSystemTime(6000);
+    expect(room.expireTurn()).toBe(true);
+    expect(view(room, guest).lastTimeout).toEqual({ playerId: host, action: 'fold' });
+    expect(view(room, guest).hand?.street).toBe('complete');
+    expect(room.turnDeadline).toBeNull();
+    expect(() => send(room, guest, { type: 'end-session' })).toThrow('Only the host');
+    const command = { type: 'end-session', expectedVersion: view(room, host).version, requestId: 'close' } as const;
+    room.execute(host, command);
+    room.execute(host, command);
+    const closed = view(room, guest);
+    expect(closed.ended).toBe(true);
+    expect(closed.canTakeSeat).toBe(false);
+    expect(closed.players).toEqual([]);
+    expect(closed.ledger.entries.filter(({ type }) => type === 'cash-out')).toHaveLength(2);
+    expect(closed.ledger.balances.map(({ cashedOut, profitLoss }) => [cashedOut, profitLoss])).toEqual([[995, -5], [1005, 5]]);
+    expect(() => room.join('Late guest', undefined)).toThrow('session has ended');
+    expect(() => send(room, host, { type: 'deal' })).toThrow('session has ended');
   });
 
   it('deals nine seats, settles a multiway side pot, pays a queued cash-out and funds a rebuy', () => {

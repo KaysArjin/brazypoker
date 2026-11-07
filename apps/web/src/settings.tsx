@@ -22,6 +22,8 @@ export function SettingsForm({ settings, locked, disabled, send }: {
 }) {
   const [precision, setPrecision] = useState(settings.precision);
   const [draft, setDraft] = useState(() => amountFields(settings));
+  const [timerEnabled, setTimerEnabled] = useState(settings.turnSeconds > 0);
+  const [turnSeconds, setTurnSeconds] = useState(String(settings.turnSeconds || 30));
   const [error, setError] = useState('');
 
   function changePrecision(next: TableSettings['precision']) {
@@ -46,6 +48,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
         type: 'update-settings', settings: {
           precision, smallBlind: parseAmount(draft.smallBlind, precision), bigBlind: parseAmount(draft.bigBlind, precision),
           ante: parseAmount(draft.ante, precision), buyIn: parseAmount(draft.buyIn, precision),
+          turnSeconds: timerEnabled ? Number(turnSeconds) : 0,
         },
       });
     } catch {
@@ -70,7 +73,16 @@ export function SettingsForm({ settings, locked, disabled, send }: {
           </div>
         ))}
       </div>
-      <p className="muted">Blinds and antes apply on the next deal. Pending buy-ins keep their requested amount.</p>
+      <label className="check-label">
+        <input type="checkbox" checked={timerEnabled} disabled={disabled} onChange={(event) => setTimerEnabled(event.target.checked)} />
+        Turn timer
+      </label>
+      {timerEnabled && <div className="turn-seconds">
+        <label htmlFor="turn-seconds">Seconds per turn</label>
+        <input id="turn-seconds" type="number" min={5} max={180} step={1} value={turnSeconds} required
+          disabled={disabled} onChange={(event) => setTurnSeconds(event.target.value)} />
+      </div>}
+      <p className="muted">Blinds, antes, and the turn timer apply on the next deal. Pending buy-ins keep their requested amount.</p>
       <button disabled={disabled}>Save settings</button>
       {error && <p className="error" role="alert">{error}</p>}
     </form>
