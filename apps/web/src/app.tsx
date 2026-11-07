@@ -1,7 +1,10 @@
 import { useState, type FormEvent } from 'react';
+import { formatAmount, parseAmount } from '@brazypoker/engine';
 import type { Player, RoomOperation, RoomView } from '@brazypoker/protocol';
+import { chips } from './chips';
 import { Ledger } from './ledger';
 import { useRoom } from './room-connection';
+import { SettingsForm } from './settings';
 
 type SeatedView = Extract<RoomView, { status: 'admitted' }>;
 type Hand = NonNullable<SeatedView['hand']>;
@@ -100,7 +103,7 @@ const seatStatus: Record<Exclude<Player['status'], 'ready'>, string> = {
   'waiting-for-blind': 'Waiting for big blind', leaving: 'Cashing out after hand',
 };
 
-function Seat({ player, hand, own = false }: { player: Player; hand: Hand | null; own?: boolean }) {
+function Seat({ player, hand, precision, own = false }: { player: Player; hand: Hand | null; precision: number; own?: boolean }) {
   const current = hand?.players.find((entry) => entry.id === player.id);
   const turn = hand?.actor === player.id;
   const status: string[] = [];
@@ -109,7 +112,7 @@ function Seat({ player, hand, own = false }: { player: Player; hand: Hand | null
   if (current && hand?.positions.bigBlind === current.seat) status.push('Big blind');
   if (current?.folded) status.push('Folded');
   else if (current?.stack === 0 && hand?.street !== 'complete') status.push('All in');
-  if (current && current.streetBet > 0) status.push(`${current.streetBet} bet`);
+  if (current && current.streetBet > 0) status.push(`${chips(current.streetBet, precision)} bet`);
   if (player.buyInRequested) status.push('Buy-in pending');
   else if (player.status !== 'ready') status.push(seatStatus[player.status]);
 
@@ -117,7 +120,7 @@ function Seat({ player, hand, own = false }: { player: Player; hand: Hand | null
     <section className={`seat${turn ? ' acting' : ''}`} aria-label={own ? 'Your seat' : `Seat ${player.seat + 1}: ${player.nickname}`}>
       <div className="seat-info">
         <strong>{player.nickname}{own && <span className="muted"> (you)</span>}</strong>
-        <span>{player.stack.toLocaleString()} chips</span>
+        <span>{chips(player.stack, precision)}{precision === 0 && ' chips'}</span>
       </div>
       {status.length > 0 && <div className="seat-status muted">{status.join(' · ')}</div>}
       {current && (current.cards.length > 0 || (!current.folded && hand?.street !== 'complete')) && (
@@ -133,7 +136,7 @@ const streetNames: Record<Hand['street'], string> = {
   preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River', complete: 'Hand complete',
 };
 
-function Board({ view }: { view: SeatedView }) {
+function Board({ view, precision }: { view: SeatedView; precision: number }) {
   const { hand } = view;
   const playerName = (id: string) => view.players.find((player) => player.id === id)?.nickname
     ?? view.ledger.balances.find((balance) => balance.playerId === id)?.nickname ?? 'Player';
@@ -148,18 +151,18 @@ function Board({ view }: { view: SeatedView }) {
           return card ? <Card key={index} card={card} /> : <Card key={index} />;
         })}
       </div>
-      <p className="pot">Pot {pot.toLocaleString()}</p>
+      <p className="pot">Pot {chips(pot, precision)}</p>
       <div className="outcome" aria-live="polite">
         {hand?.actor && (hand.actor === view.viewerId ? 'Your turn' : `${playerName(hand.actor)} to act`)}
         {hand?.street === 'complete' && Object.entries(hand.payouts).map(([id, amount]) => (
-          <div key={id}>{playerName(id)} wins {amount.toLocaleString()}</div>
+          <div key={id}>{playerName(id)} wins {chips(amount, precision)}</div>
         ))}
       </div>
       {hand?.showdown && hand.pots.length > 1 && (
         <ul className="pot-results muted">
           {hand.pots.map(({ amount, winners }, index) => (
             <li key={index}>
-              {index === 0 ? 'Main pot' : `Side pot ${index}`} · {amount.toLocaleString()} · {winners.map(playerName).join(', ')}
+              {index === 0 ? 'Main pot' : `Side pot ${index}`} · {chips(amount, precision)} · {winners.map(playerName).join(', ')}
             </li>
           ))}
         </ul>
@@ -168,13 +171,15 @@ function Board({ view }: { view: SeatedView }) {
   );
 }
 
-function Betting({ hand, disabled, send }: { hand: Hand; disabled: boolean; send: (operation: RoomOperation) => void }) {
+function Betting({ hand, precision, disabled, send }: {
+  hand: Hand; precision: number; disabled: boolean; send: (operation: RoomOperation) => void;
+}) {
   const { legal } = hand;
-  const [amount, setAmount] = useState(String(legal.minRaiseTo ?? ''));
-  const to = Number(amount);
+  const [amount, setAmount] = useState(legal.minRaiseTo === null ? '' : formatAmount(legal.minRaiseTo, precision));
+  let to = 0;
+  try { to = parseAmount(amount, precision); } catch { /* Disable the raise for incomplete amounts. */ }
   const canRaise = legal.minRaiseTo !== null && legal.maxRaiseTo !== null;
-  const validRaise = canRaise && /^\d+$/.test(amount) && Number.isSafeInteger(to)
-    && to >= legal.minRaiseTo! && to <= legal.maxRaiseTo!;
+  const validRaise = canRaise && to >= legal.minRaiseTo! && to <= legal.maxRaiseTo!;
   const actionLabel = hand.currentBet === 0 ? 'Bet' : 'Raise';
 
   return (
@@ -182,7 +187,7 @@ function Betting({ hand, disabled, send }: { hand: Hand; disabled: boolean; send
       <div className="action-buttons">
         <button type="button" className="secondary" disabled={disabled} onClick={() => send({ type: 'act', handId: hand.id, action: { type: 'fold' } })}>Fold</button>
         {legal.check && <button type="button" disabled={disabled} onClick={() => send({ type: 'act', handId: hand.id, action: { type: 'check' } })}>Check</button>}
-        {legal.call > 0 && <button type="button" disabled={disabled} onClick={() => send({ type: 'act', handId: hand.id, action: { type: 'call' } })}>Call {legal.call}</button>}
+        {legal.call > 0 && <button type="button" disabled={disabled} onClick={() => send({ type: 'act', handId: hand.id, action: { type: 'call' } })}>Call {chips(legal.call, precision)}</button>}
         {legal.allIn && canRaise && <button type="button" className="secondary" disabled={disabled} onClick={() => send({ type: 'act', handId: hand.id, action: { type: 'all-in' } })}>All in</button>}
       </div>
       {canRaise && (
@@ -191,7 +196,7 @@ function Betting({ hand, disabled, send }: { hand: Hand; disabled: boolean; send
           if (validRaise && !disabled) send({ type: 'act', handId: hand.id, action: { type: 'raise', to } });
         }}>
           <label htmlFor="raise-to">{actionLabel === 'Bet' ? 'Bet amount' : 'Raise to'}</label>
-          <input id="raise-to" value={amount} inputMode="numeric" onChange={(event) => setAmount(event.target.value)} disabled={disabled} />
+          <input id="raise-to" value={amount} inputMode={precision === 0 ? 'numeric' : 'decimal'} maxLength={16} onChange={(event) => setAmount(event.target.value)} disabled={disabled} />
           <button disabled={disabled || !validRaise}>{actionLabel}</button>
         </form>
       )}
@@ -201,12 +206,13 @@ function Betting({ hand, disabled, send }: { hand: Hand; disabled: boolean; send
 
 interface RoomControlsProps {
   view: SeatedView;
+  precision: number;
   disabled: boolean;
   betweenHands: boolean;
   send: (operation: RoomOperation) => void;
 }
 
-function HostControls({ view, disabled, betweenHands, send }: RoomControlsProps) {
+function HostControls({ view, precision, disabled, betweenHands, send }: RoomControlsProps) {
   return (
     <section className="panel lobby" id="host-controls" aria-label="Room access and approvals">
       <Invite />
@@ -221,7 +227,7 @@ function HostControls({ view, disabled, betweenHands, send }: RoomControlsProps)
       ))}
       {view.buyInRequests.map((request) => (
         <div className="approval" key={request.id} role="group" aria-label={`Buy-in request from ${request.nickname}`}>
-          <p>{request.nickname} requested {view.buyIn.toLocaleString()} chips.</p>
+          <p>{request.nickname} requested a buy-in of {chips(request.amount, precision)}.</p>
           <div className="action-buttons">
             <button disabled={disabled || !betweenHands} onClick={() => send({ type: 'approve-buy-in', playerId: request.id })}>Approve buy-in</button>
             <button disabled={disabled} className="secondary" onClick={() => send({ type: 'decline-buy-in', playerId: request.id })}>Decline</button>
@@ -233,7 +239,7 @@ function HostControls({ view, disabled, betweenHands, send }: RoomControlsProps)
   );
 }
 
-function SeatControls({ view, disabled, betweenHands, send }: RoomControlsProps) {
+function SeatControls({ view, precision, disabled, betweenHands, send }: RoomControlsProps) {
   const own = view.players.find((player) => player.id === view.viewerId);
   if (!own) {
     return <div className="deal-controls">
@@ -252,7 +258,7 @@ function SeatControls({ view, disabled, betweenHands, send }: RoomControlsProps)
     <div className="seat-controls">
       {own.status === 'needs-chips' && (own.buyInRequested ? <p className="muted">Buy-in pending.</p> : (
         <button onClick={() => send({ type: 'request-buy-in' })} disabled={disabled}>
-          {fundingLabel} · {view.buyIn.toLocaleString()}
+          {fundingLabel} · {chips(view.settings.buyIn, precision)}
         </button>
       ))}
       {own.status !== 'needs-chips' && (
@@ -269,46 +275,71 @@ function SeatControls({ view, disabled, betweenHands, send }: RoomControlsProps)
 
 function PokerRoom({ roomId }: { roomId: string }) {
   const { view, connection, busy, error, send } = useRoom(roomId);
+  const [wholeChips, setWholeChips] = useState(() => localStorage.getItem('brazy-chip-display') === 'whole');
   if (connection === 'missing') return <p role="status">This room is unavailable. <a href="/">Create a room</a></p>;
   if (connection === 'join' || connection === 'declined') return <RoomForm roomId={roomId} declined={connection === 'declined'} />;
   if (!view) return <p role="status">{connection === 'connecting' ? 'Connecting to room…' : 'Trying to connect…'}</p>;
   const disconnected = connection !== 'connected';
   if (view.status === 'pending') return <p role="status">{disconnected ? 'Reconnecting…' : 'Waiting for host approval.'}</p>;
 
-  const { hand } = view;
+  const { hand, settings } = view;
+  const precision = wholeChips ? 0 : settings.precision;
   const disabled = busy || disconnected;
   const opponents = view.players.filter((player) => player.id !== view.viewerId);
   const own = view.players.find((player) => player.id === view.viewerId);
   const betweenHands = !hand || hand.street === 'complete';
-  const controls = { view, disabled, betweenHands, send: (operation: RoomOperation) => void send(operation) };
+  const controls = { view, precision, disabled, betweenHands, send: (operation: RoomOperation) => void send(operation) };
   const requests = view.joinRequests.length + view.buyInRequests.length;
+  const stakes = !betweenHands && hand ? hand : settings;
+  const pendingStakes = !betweenHands && hand && (
+    hand.smallBlind !== settings.smallBlind || hand.bigBlind !== settings.bigBlind || hand.ante !== settings.ante
+  );
 
   return (
     <>
-      <p className="room-info muted">No-limit Hold’em · Blinds {view.smallBlind}/{view.bigBlind} · {view.players.length}/{view.seatLimit} seats</p>
+      <p className="room-info muted">No-limit Hold’em · Blinds {chips(stakes.smallBlind, precision)}/{chips(stakes.bigBlind, precision)}{stakes.ante > 0 && ` · Ante ${chips(stakes.ante, precision)}`} · {view.players.length}/{view.seatLimit} seats</p>
+      {pendingStakes && <p className="room-info muted">Next hand · Blinds {chips(settings.smallBlind, precision)}/{chips(settings.bigBlind, precision)} · Ante {chips(settings.ante, precision)}</p>}
       {view.isHost && hand && requests > 0 && <p className="room-info"><a href="#host-controls">Review {requests} {requests === 1 ? 'request' : 'requests'}</a></p>}
       {disconnected && <p role="status" className="connection">Reconnecting to the room…</p>}
+      {(view.isHost || settings.precision > 0) && (
+        <details className="panel table-settings">
+          <summary>{view.isHost ? 'Table settings' : 'Chip display'}</summary>
+          {settings.precision > 0 && <div className="display-preference">
+            <label htmlFor="chip-display">Show amounts as</label>
+            <select id="chip-display" value={wholeChips ? 'whole' : 'decimal'} onChange={(event) => {
+              const display = event.target.value;
+              setWholeChips(display === 'whole');
+              localStorage.setItem('brazy-chip-display', display);
+            }}>
+              <option value="decimal">Decimals</option>
+              <option value="whole">Whole chips</option>
+            </select>
+          </div>}
+          {view.isHost && <SettingsForm key={JSON.stringify(settings)} settings={settings} locked={view.denominationLocked}
+            disabled={disabled} send={controls.send} />}
+        </details>
+      )}
       {view.isHost && !hand && <HostControls {...controls} />}
       <section className="table" aria-label="Poker table">
         {opponents.length > 0 ? (
           <div className="opponents" role="region" aria-label="Other seats" tabIndex={0}>
-            {opponents.map((player) => <Seat key={player.id} player={player} hand={hand} />)}
+            {opponents.map((player) => <Seat key={player.id} player={player} hand={hand} precision={precision} />)}
           </div>
         ) : <p className="empty-seat muted">Waiting for players</p>}
-        <Board view={view} />
-        {own && <Seat player={own} hand={hand} own />}
+        <Board view={view} precision={precision} />
+        {own && <Seat player={own} hand={hand} precision={precision} own />}
       </section>
       {view.isHost && betweenHands && <div className="deal-controls">
         <button disabled={disabled || !view.canDeal} onClick={() => void send({ type: 'deal' })}>{hand ? 'Deal next hand' : 'Deal hand'}</button>
         {!view.canDeal && <p className="muted">At least two players need chips and must be ready to play.</p>}
       </div>}
       {hand?.actor === view.viewerId && (
-        <Betting key={`${hand.id}:${hand.version}`} hand={hand} disabled={disabled} send={controls.send} />
+        <Betting key={`${hand.id}:${hand.version}:${precision}`} hand={hand} precision={precision} disabled={disabled} send={controls.send} />
       )}
       {error && <p className="error" role="alert">{error}</p>}
       <SeatControls {...controls} />
       {view.isHost && hand && <HostControls {...controls} />}
-      <Ledger ledger={view.ledger} />
+      <Ledger ledger={view.ledger} precision={precision} />
     </>
   );
 }

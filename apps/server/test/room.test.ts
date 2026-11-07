@@ -3,6 +3,7 @@ import { createDeck, type Action, type Card } from '@brazypoker/engine';
 import type { RoomOperation } from '@brazypoker/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Room } from '../src/room.js';
+import { commandFrom } from '../src/room-input.js';
 
 const { shuffle } = vi.hoisted(() => ({ shuffle: vi.fn<() => Card[]>() }));
 vi.mock('../src/shuffle.js', () => ({ createShuffledDeck: shuffle }));
@@ -55,6 +56,39 @@ function riggedDeck(prefix: string): Card[] {
 
 describe('room seats and ledger', () => {
   beforeEach(() => shuffle.mockReset().mockImplementation(createDeck));
+
+  it('locks denomination and honors the original amount on a pending buy-in', () => {
+    const room = new Room('Host');
+    const host = room.authenticate(room.hostToken)!;
+    const guest = guestSeat(room, host, 'Guest');
+    const original = { ...view(room, host).settings, smallBlind: 25, bigBlind: 50, precision: 2 as const };
+    expect(() => send(room, guest, { type: 'update-settings', settings: original })).toThrow('Only the host');
+    send(room, host, { type: 'update-settings', settings: original });
+    send(room, guest, { type: 'request-buy-in' });
+    expect(view(room, host).denominationLocked).toBe(true);
+    expect(() => send(room, host, { type: 'update-settings', settings: { ...original, precision: 0 } })).toThrow('Denomination is locked');
+    send(room, host, { type: 'update-settings', settings: { ...original, buyIn: 2000 } });
+    expect(view(room, host).buyInRequests).toEqual([{ id: guest, nickname: 'Guest', amount: 1000 }]);
+    send(room, host, { type: 'approve-buy-in', playerId: guest });
+    send(room, host, { type: 'request-buy-in' });
+    expect(view(room, host).ledger.entries.map(({ amount }) => amount)).toEqual([1000, 2000]);
+  });
+
+  it('applies edited stakes on the next deal and rejects invalid wire amounts', () => {
+    const { room, host } = table(2);
+    send(room, host, { type: 'deal' });
+    const previous = view(room, host).hand;
+    const settings = { ...view(room, host).settings, smallBlind: 15, bigBlind: 30, ante: 2 };
+    expect(() => commandFrom({ type: 'update-settings', requestId: 'bad', expectedVersion: 0,
+      settings: { ...settings, smallBlind: 0.15 } })).toThrow('Small blind');
+    expect(() => commandFrom({ type: 'update-settings', requestId: 'bad', expectedVersion: 0,
+      settings: { ...settings, buyIn: 20 } })).toThrow('must cover');
+    send(room, host, { type: 'update-settings', settings });
+    expect(view(room, host).hand).toEqual(previous);
+    foldToWinner(room, host);
+    send(room, host, { type: 'deal' });
+    expect(view(room, host).hand).toMatchObject({ smallBlind: 15, bigBlind: 30, ante: 2, currentBet: 30 });
+  });
 
   it('deals nine seats, settles a multiway side pot, pays a queued cash-out and funds a rebuy', () => {
     const { room, host, players } = table(9);

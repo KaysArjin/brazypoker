@@ -29,8 +29,8 @@ a { color: var(--gold); }
 .entry button { justify-self: start; }
 .entry p { margin-top: .75rem; }
 
-input, button { font: inherit; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .35rem; }
-input { min-width: 0; padding: .55rem .7rem; background: #0e2821; color: inherit; }
+input, button, select { font: inherit; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .35rem; }
+input, select { min-width: 0; padding: .55rem .7rem; background: #0e2821; color: inherit; }
 button { padding: .5rem .9rem; font-weight: 650; color: #162a20; background: var(--gold); cursor: pointer; }
 button:not(:disabled):hover { filter: brightness(1.12); }
 button.secondary { color: inherit; background: #27483d; }
@@ -40,6 +40,12 @@ button:disabled { opacity: .52; cursor: default; }
 .inline-form input { flex: 1 1 7rem; }
 .action-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
 .lobby { display: grid; gap: .65rem; margin-block: 1rem; }
+.table-settings { margin-block: .75rem; }
+.table-settings summary { cursor: pointer; font-weight: 650; }
+.settings-form, .display-preference { display: grid; gap: .5rem; margin-top: .75rem; }
+.settings-form > button, .settings-form > select, .display-preference > select { justify-self: start; max-width: 100%; }
+.settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .6rem; }
+.settings-fields > div { display: grid; gap: .3rem; }
 .invite { display: grid; gap: .35rem; }
 .invite span:empty { display: none; }
 .approval { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }

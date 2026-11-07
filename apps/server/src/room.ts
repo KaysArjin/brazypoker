@@ -3,13 +3,11 @@ import {
   applyAction, clockwise, createHand, firstPositions, nextPositions, playerView,
   type HandState, type Positions, type SeatedPlayer,
 } from '@brazypoker/engine';
-import type { LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView } from '@brazypoker/protocol';
+import type { LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
 import { RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
-const smallBlind = 5;
-const bigBlind = 10;
-const buyIn = 1000;
+const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0 };
 const seatLimit = 9;
 const memberLimit = 64;
 const rememberedCommands = 256;
@@ -24,14 +22,14 @@ interface Member {
   seat: number | null;
   stack: number;
   entry: 'ready' | 'waiting' | 'out';
-  buyInRequested: boolean;
+  buyInRequest: number | null;
   leaving: boolean;
 }
 
 function newMember(nickname: string, seat: number | null): Member {
   return {
     id: randomUUID(), token: randomBytes(32).toString('hex'), nickname, admitted: seat !== null,
-    seat, stack: 0, entry: 'ready', buyInRequested: false, leaving: false,
+    seat, stack: 0, entry: 'ready', buyInRequest: null, leaving: false,
   };
 }
 
@@ -46,6 +44,7 @@ export class Room {
   #version = 0;
   #handNumber = 0;
   #hand: HandState | null = null;
+  #settings = { ...defaultSettings };
 
   constructor(nickname: string) {
     this.#host = newMember(nickname, 0);
@@ -86,6 +85,10 @@ export class Room {
     return reserved.length < seatLimit;
   }
 
+  #denominationLocked(): boolean {
+    return this.#ledger.length > 0 || [...this.#members.values()].some((member) => member.buyInRequest !== null);
+  }
+
   #seats(): (Member & { seat: number })[] {
     return [...this.#members.values()]
       .filter((member): member is Member & { seat: number } => member.seat !== null)
@@ -116,17 +119,18 @@ export class Room {
       else if (entry.stack === 0) status = 'needs-chips';
       else if (entry.entry === 'out') status = 'sitting-out';
       else if (entry.entry === 'waiting') status = 'waiting-for-blind';
-      return { ...request(entry), seat: entry.seat, stack, status, buyInRequested: entry.buyInRequested };
+      return { ...request(entry), seat: entry.seat, stack, status, buyInRequested: entry.buyInRequest !== null };
     });
 
     return {
       status: 'admitted', version: this.#version, viewerId: member.id, isHost, players,
       joinRequests: isHost ? members.filter((entry) => !entry.admitted).map(request) : [],
-      buyInRequests: isHost ? members.filter((entry) => entry.buyInRequested).map(request) : [],
+      buyInRequests: isHost ? members.flatMap((entry) => entry.buyInRequest === null
+        ? [] : [{ ...request(entry), amount: entry.buyInRequest }]) : [],
       ledger: { balances: this.#balances(active), entries: [...this.#ledger] },
       seatLimit, canDeal: isHost && this.#planDeal() !== null,
       canTakeSeat: member.seat === null && this.#hasUnreservedSeat(),
-      smallBlind, bigBlind, buyIn, handNumber: this.#handNumber,
+      settings: { ...this.#settings }, denominationLocked: this.#denominationLocked(), handNumber: this.#handNumber,
       hand: this.#hand && playerView(this.#hand, member.id),
     };
   }
@@ -194,10 +198,17 @@ export class Room {
         this.#requireSeat(member);
         if (this.#activeHand()) {
           member.leaving = true;
-          member.buyInRequested = false;
+          member.buyInRequest = null;
         } else {
           this.#cashOut(member);
         }
+        break;
+      case 'update-settings':
+        this.#requireHost(member);
+        if (command.settings.precision !== this.#settings.precision && this.#denominationLocked()) {
+          throw new RoomError('Denomination is locked while a buy-in is pending or chips have been issued.', 409);
+        }
+        this.#settings = { ...command.settings };
         break;
       case 'deal':
         this.#requireHost(member);
@@ -237,28 +248,28 @@ export class Room {
   #requestBuyIn(member: Member): void {
     this.#requireSeat(member);
     if (member.stack > 0) throw new RoomError('You already have chips at the table.', 409);
-    if (member.buyInRequested) throw new RoomError('Your buy-in is already pending.', 409);
-    if (member === this.#host && !this.#activeHand()) this.#fund(member);
-    else member.buyInRequested = true;
+    if (member.buyInRequest !== null) throw new RoomError('Your buy-in is already pending.', 409);
+    if (member === this.#host && !this.#activeHand()) this.#fund(member, this.#settings.buyIn);
+    else member.buyInRequest = this.#settings.buyIn;
   }
 
   #resolveBuyIn(playerId: string, approved: boolean): void {
     const member = this.#members.get(playerId);
-    if (!member?.buyInRequested) throw new RoomError('That buy-in is no longer pending.', 409);
+    if (!member || member.buyInRequest === null) throw new RoomError('That buy-in is no longer pending.', 409);
     if (approved) {
       if (this.#activeHand()) throw new RoomError('Approve buy-ins between hands.', 409);
-      this.#fund(member);
+      this.#fund(member, member.buyInRequest);
     } else {
-      member.buyInRequested = false;
+      member.buyInRequest = null;
     }
   }
 
-  #fund(member: Member): void {
+  #fund(member: Member, buyIn: number): void {
     const rebuy = this.#ledger.some((entry) => entry.playerId === member.id && entry.type !== 'cash-out');
     this.#record(member, this.#host, rebuy ? 'rebuy' : 'buy-in', buyIn);
     member.stack = buyIn;
     member.entry = this.#hand ? 'waiting' : 'ready';
-    member.buyInRequested = false;
+    member.buyInRequest = null;
   }
 
   #record(member: Member, actor: Member, type: LedgerEntry['type'], amount: number): void {
@@ -280,7 +291,7 @@ export class Room {
     member.stack = 0;
     member.seat = null;
     member.entry = 'out';
-    member.buyInRequested = false;
+    member.buyInRequest = null;
     member.leaving = false;
   }
 
@@ -317,9 +328,10 @@ export class Room {
       throw new RoomError('At least two players need chips and must be ready to play.', 409);
     }
     const { players, positions } = plan;
+    const { smallBlind, bigBlind, ante } = this.#settings;
     const hand = createHand({
       id: randomUUID(), players: players.map(({ id, seat, stack }) => ({ id, seat, stack })),
-      smallBlind, bigBlind, deck: createShuffledDeck(), button: positions.button, positions,
+      smallBlind, bigBlind, ante, deck: createShuffledDeck(), button: positions.button, positions,
     });
     for (const player of players) this.#members.get(player.id)!.entry = 'ready';
     this.#hand = hand;

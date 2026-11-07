@@ -1,5 +1,5 @@
 import type { Action } from '@brazypoker/engine';
-import type { RoomCommand } from '@brazypoker/protocol';
+import type { RoomCommand, TableSettings } from '@brazypoker/protocol';
 
 export class RoomError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -46,8 +46,28 @@ function actionFrom(value: unknown): Action {
   throw new RoomError('Invalid poker action.');
 }
 
+function chipAmount(value: unknown, label: string, minimum = 1): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > 1_000_000_000) {
+    throw new RoomError(`${label} is out of range.`);
+  }
+  return value;
+}
+
+function settingsFrom(input: unknown): TableSettings {
+  const settings = fields(input);
+  const smallBlind = chipAmount(settings.smallBlind, 'Small blind');
+  const bigBlind = chipAmount(settings.bigBlind, 'Big blind');
+  const ante = chipAmount(settings.ante, 'Ante', 0);
+  const buyIn = chipAmount(settings.buyIn, 'Buy-in');
+  const { precision } = settings;
+  if (precision !== 0 && precision !== 2) throw new RoomError('Choose a supported denomination.');
+  if (smallBlind > bigBlind) throw new RoomError('The small blind cannot exceed the big blind.');
+  if (buyIn < bigBlind + ante) throw new RoomError('The buy-in must cover the big blind and ante.');
+  return { smallBlind, bigBlind, ante, buyIn, precision };
+}
+
 export function commandFrom(input: unknown): RoomCommand {
-  const { type, requestId, expectedVersion, guestId, playerId, handId, action, sitOut } = fields(input);
+  const { type, requestId, expectedVersion, guestId, playerId, handId, action, sitOut, settings } = fields(input);
   if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
     throw new RoomError('Invalid table version.');
   }
@@ -62,6 +82,8 @@ export function commandFrom(input: unknown): RoomCommand {
     case 'sit-out':
       if (typeof sitOut !== 'boolean') throw new RoomError('Invalid sit-out preference.');
       return { ...metadata, type, sitOut };
+    case 'update-settings':
+      return { ...metadata, type, settings: settingsFrom(settings) };
     case 'take-seat':
     case 'request-buy-in':
     case 'cash-out':

@@ -1,10 +1,11 @@
 import type { LedgerEntry, RoomView } from '@brazypoker/protocol';
+import { chips } from './chips';
 
 const entryNames: Record<LedgerEntry['type'], string> = {
   'buy-in': 'Buy-in', rebuy: 'Rebuy', 'cash-out': 'Cash-out',
 };
 
-export function Ledger({ ledger }: { ledger: Extract<RoomView, { status: 'admitted' }>['ledger'] }) {
+export function Ledger({ ledger, precision }: { ledger: Extract<RoomView, { status: 'admitted' }>['ledger']; precision: number }) {
   const { balances, entries } = ledger;
   const pending = balances.some((balance) => balance.profitLoss === null);
   const names = new Map(balances.map(({ playerId, nickname }) => [playerId, nickname]));
@@ -28,11 +29,11 @@ export function Ledger({ ledger }: { ledger: Extract<RoomView, { status: 'admitt
               <tbody>{balances.map((balance) => (
                 <tr key={balance.playerId}>
                   <th scope="row">{balance.nickname}</th>
-                  <td>{balance.boughtIn.toLocaleString()}</td>
-                  <td>{balance.cashedOut.toLocaleString()}</td>
-                  <td>{balance.stack.toLocaleString()}</td>
-                  {pending && <td>{balance.committed.toLocaleString()}</td>}
-                  <td>{balance.profitLoss === null ? '—' : `${balance.profitLoss > 0 ? '+' : ''}${balance.profitLoss.toLocaleString()}`}</td>
+                  <td>{chips(balance.boughtIn, precision)}</td>
+                  <td>{chips(balance.cashedOut, precision)}</td>
+                  <td>{chips(balance.stack, precision)}</td>
+                  {pending && <td>{chips(balance.committed, precision)}</td>}
+                  <td>{balance.profitLoss === null ? '—' : `${balance.profitLoss > 0 ? '+' : ''}${chips(balance.profitLoss, precision)}`}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -42,7 +43,7 @@ export function Ledger({ ledger }: { ledger: Extract<RoomView, { status: 'admitt
             <ul>{entries.toReversed().map((entry) => (
               <li key={entry.id}>
                 <span>{entryNames[entry.type]} · {names.get(entry.playerId)}</span>
-                <span>{entry.amount.toLocaleString()} chips</span>
+                <span>{chips(entry.amount, precision)}{precision === 0 && ' chips'}</span>
               </li>
             ))}</ul>
           </details>

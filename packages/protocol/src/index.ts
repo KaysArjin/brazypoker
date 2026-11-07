@@ -11,6 +11,14 @@ export interface Player {
 
 interface Request { id: string; nickname: string }
 
+export interface TableSettings {
+  smallBlind: number;
+  bigBlind: number;
+  ante: number;
+  buyIn: number;
+  precision: 0 | 2;
+}
+
 export interface LedgerEntry {
   id: string;
   playerId: string;
@@ -39,14 +47,13 @@ export type RoomView =
       isHost: boolean;
       players: Player[];
       joinRequests: Request[];
-      buyInRequests: Request[];
+      buyInRequests: (Request & { amount: number })[];
       ledger: { balances: LedgerBalance[]; entries: LedgerEntry[] };
       seatLimit: number;
       canDeal: boolean;
       canTakeSeat: boolean;
-      smallBlind: number;
-      bigBlind: number;
-      buyIn: number;
+      settings: TableSettings;
+      denominationLocked: boolean;
       handNumber: number;
       hand: ReturnType<typeof playerView> | null;
     };
@@ -56,6 +63,7 @@ export type RoomOperation =
   | { type: 'approve-buy-in' | 'decline-buy-in'; playerId: string }
   | { type: 'take-seat' | 'request-buy-in' | 'cash-out' }
   | { type: 'sit-out'; sitOut: boolean }
+  | { type: 'update-settings'; settings: TableSettings }
   | { type: 'deal' }
   | { type: 'act'; handId: string; action: Action };
 
