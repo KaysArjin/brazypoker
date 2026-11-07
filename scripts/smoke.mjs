@@ -1,14 +1,58 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { io } from 'socket.io-client';
 import { createShuffledDeck } from '../apps/server/dist/shuffle.js';
 
-const server = spawn(process.execPath, ['apps/server/dist/index.js'], {
-  env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'],
-});
+const directory = mkdtempSync(join(tmpdir(), 'brazypoker-smoke-'));
+const databasePath = join(directory, 'rooms.sqlite');
+let server;
 let socket;
 const clients = new Set();
 const views = new WeakMap();
+
+function startServer() {
+  const child = spawn(process.execPath, ['apps/server/dist/index.js'], {
+    env: { ...process.env, PORT: '0', POKER_DB_PATH: databasePath, COOKIE_SECURE: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  server = child;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Server startup timed out')), 10_000);
+    child.once('error', (error) => { clearTimeout(timeout); reject(error); });
+    child.once('exit', (code) => { clearTimeout(timeout); reject(new Error(`Server exited: ${code}`)); });
+    let output = '';
+    child.stdout.on('data', (chunk) => {
+      output += chunk;
+      const match = output.match(/listening on (\d+)/);
+      if (match) { clearTimeout(timeout); resolve(Number(match[1])); }
+    });
+    child.stderr.on('data', (chunk) => {
+      if (!chunk.toString().includes('smoke test blocked a save')) process.stderr.write(chunk);
+    });
+  });
+}
+
+async function stopServer() {
+  if (!server || server.exitCode !== null || server.signalCode !== null || !server.pid) return;
+  const stopped = once(server, 'exit');
+  server.kill('SIGKILL');
+  await stopped;
+}
+
+function readSnapshot(roomId) {
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    return JSON.parse(database.prepare('SELECT snapshot FROM rooms WHERE id = ?').get(roomId).snapshot);
+  } finally {
+    database.close();
+  }
+}
 
 function waitForView(client, matches = () => true) {
   const current = views.get(client);
@@ -78,7 +122,7 @@ async function verifyMultiplayer(baseUrl) {
   assert.equal(joined.status, 200);
   const guestCookie = joined.headers.get('set-cookie').split(';')[0];
   assert.notEqual(hostCookie, guestCookie);
-  const guest = await connectSeated(baseUrl, roomId, guestCookie);
+  let guest = await connectSeated(baseUrl, roomId, guestCookie);
   assert.deepEqual(views.get(guest), { status: 'pending' });
   const request = await waitForView(host, (view) => view.joinRequests?.some((entry) => entry.nickname === 'Guest'));
 
@@ -106,7 +150,26 @@ async function verifyMultiplayer(baseUrl) {
   assert.deepEqual(await send(host, approveBuyIn), { ok: true });
   assert.equal(views.get(host).ledger.entries.length, 2);
 
-  assert.deepEqual(await send(host, command(views.get(host), { type: 'deal' })), { ok: true });
+  const beforeSettings = views.get(host);
+  assert.deepEqual(await send(host, command(beforeSettings, {
+    type: 'update-settings', settings: { ...beforeSettings.settings, turnSeconds: 30 },
+  })), { ok: true });
+
+  const beforeDeal = views.get(host);
+  const deal = command(beforeDeal, { type: 'deal' });
+  const database = new DatabaseSync(databasePath);
+  try {
+    database.exec(`CREATE TRIGGER smoke_fail_save BEFORE UPDATE ON rooms
+      BEGIN SELECT RAISE(ABORT, 'smoke test blocked a save'); END;`);
+    assert.deepEqual(await send(host, deal), { ok: false, error: 'The room could not be saved. Try again.' });
+    assert.deepEqual(views.get(host), beforeDeal);
+    assert.equal(views.get(guest).hand, null);
+    assert.equal(readSnapshot(roomId).version, beforeDeal.version);
+  } finally {
+    database.exec('DROP TRIGGER IF EXISTS smoke_fail_save');
+    database.close();
+  }
+  assert.deepEqual(await send(host, deal), { ok: true });
   const first = await waitForView(host, (view) => view.handNumber === 1);
   const guestFirst = await waitForView(guest, (view) => view.handNumber === 1);
   const cardsOf = (view, own) => view.hand.players.find((player) => (player.id === view.viewerId) === own).cards;
@@ -131,9 +194,49 @@ async function verifyMultiplayer(baseUrl) {
   assert.equal((await send(guest, act(guestFirst, { type: 'check' }))).ok, false);
 
   host.disconnect();
+  const liveReconnect = await connectSeated(baseUrl, roomId, hostCookie);
+  assert.deepEqual(views.get(liveReconnect).hand, afterCall.hand);
+  assert.equal(views.get(liveReconnect).clock.deadline, afterCall.clock.deadline);
+
+  const initialRemaining = readSnapshot(roomId).clock.remainingMs;
+  let checkpoint = initialRemaining;
+  for (let tries = 0; tries < 30 && checkpoint >= initialRemaining - 500; tries++) {
+    await delay(75);
+    checkpoint = readSnapshot(roomId).clock.remainingMs;
+  }
+  assert.ok(checkpoint < initialRemaining - 500 && checkpoint > 0, 'Live clock checkpoint should capture elapsed time');
+
+  const guestBeforeRestart = views.get(guest);
+  guest.disconnect();
+  liveReconnect.disconnect();
+  await stopServer();
+  const saved = readSnapshot(roomId);
+  assert.ok(saved.members.every((member) => /^[a-f0-9]{64}$/.test(member.tokenHash)));
+  const savedJson = JSON.stringify(saved);
+  assert.ok(!savedJson.includes(hostCookie.split('=')[1]));
+  assert.ok(!savedJson.includes(guestCookie.split('=')[1]));
+  const { deck, cursor } = saved.hand;
+  const expectedBoard = [deck[cursor + 1], deck[cursor + 2], deck[cursor + 3], deck[cursor + 5], deck[cursor + 7]];
+
+  baseUrl = `http://127.0.0.1:${await startServer()}`;
   const restored = await connectSeated(baseUrl, roomId, hostCookie);
-  assert.deepEqual(views.get(restored), afterCall);
-  let current = afterCall;
+  guest = await connectSeated(baseUrl, roomId, guestCookie);
+  const recovered = views.get(restored);
+  assert.deepEqual(recovered.hand, afterCall.hand);
+  assert.deepEqual(recovered.ledger, afterCall.ledger);
+  assert.deepEqual(recovered.players, afterCall.players);
+  assert.deepEqual(views.get(guest).hand, guestBeforeRestart.hand);
+  assert.equal(recovered.version, afterCall.version + 1);
+  assert.deepEqual(recovered.clock, { turnSeconds: 30, paused: true, recovered: true, deadline: null,
+    remainingMs: saved.clock.remainingMs });
+  assert.deepEqual(await send(restored, call), { ok: true });
+  assert.deepEqual(await send(restored, approveBuyIn), { ok: true });
+  assert.equal((await send(guest, act(views.get(guest), { type: 'check' }))).ok, false);
+  assert.deepEqual(views.get(restored), recovered);
+  assert.deepEqual(await send(restored, command(recovered, { type: 'resume' })), { ok: true });
+  let current = views.get(restored);
+  assert.equal(current.clock.recovered, false);
+  assert.ok(current.clock.remainingMs > 0 && current.clock.remainingMs <= saved.clock.remainingMs);
   for (let step = 0; step < 8 && current.hand.street !== 'complete'; step++) {
     const actingClient = current.hand.actor === current.viewerId ? restored : guest;
     const acting = await waitForView(actingClient, (view) => view.version === current.version);
@@ -142,7 +245,7 @@ async function verifyMultiplayer(baseUrl) {
     current = await waitForView(restored, (view) => view.version > current.version);
   }
   assert.equal(current.hand.street, 'complete');
-  assert.equal(current.hand.board.length, 5);
+  assert.deepEqual(current.hand.board, expectedBoard);
   assert.equal(current.players.reduce((sum, player) => sum + player.stack, 0), 2000);
   assert.equal(current.ledger.balances.reduce((sum, balance) => sum + balance.profitLoss, 0), 0);
   assert.equal(Object.values(current.hand.payouts).reduce((sum, chips) => sum + chips, 0), 20);
@@ -160,18 +263,7 @@ async function verifyMultiplayer(baseUrl) {
 }
 
 try {
-  const port = await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Server startup timed out')), 10_000);
-    server.once('error', reject);
-    server.once('exit', (code) => { clearTimeout(timeout); reject(new Error(`Server exited: ${code}`)); });
-    let output = '';
-    server.stdout.on('data', (chunk) => {
-      output += chunk;
-      const match = output.match(/listening on (\d+)/);
-      if (match) { clearTimeout(timeout); resolve(Number(match[1])); }
-    });
-    server.stderr.on('data', (chunk) => process.stderr.write(chunk));
-  });
+  const port = await startServer();
   const health = await fetch(`http://127.0.0.1:${port}/health`);
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { status: 'ok' });
@@ -184,7 +276,7 @@ try {
       if (data.startsWith('0')) socket.send('40');
       if (data.startsWith('42')) {
         try {
-          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 3 }]);
+          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 4 }]);
           clearTimeout(timeout); resolve();
         } catch (error) { clearTimeout(timeout); reject(error); }
       }
@@ -196,9 +288,10 @@ try {
     assert.equal(new Set(deck).size, 52);
   }
   await verifyMultiplayer(`http://127.0.0.1:${port}`);
-  console.log('Smoke passed: HTTP, Socket.IO, deck generation, room admission, private cards, duplicate and stale commands, reconnect, payout, and next hand.');
+  console.log('Smoke passed: room admission, private cards, failed-write rollback, restart recovery, command retries, and payout from the original deck.');
 } finally {
   for (const client of clients) client.disconnect();
   socket?.close();
-  server.kill();
+  await stopServer();
+  rmSync(directory, { recursive: true, force: true });
 }

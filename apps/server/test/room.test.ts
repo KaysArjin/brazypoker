@@ -31,8 +31,8 @@ function fund(room: Room, host: string, player: string) {
 }
 
 function table(seats: number) {
-  const room = new Room('Host');
-  const host = room.authenticate(room.hostToken)!;
+  const { room, token } = Room.create('Host');
+  const host = room.authenticate(token)!;
   const players = [host];
   for (let seat = 1; seat < seats; seat++) players.push(guestSeat(room, host, `Player ${seat}`));
   for (const player of players) fund(room, host, player);
@@ -59,8 +59,8 @@ describe('room seats and ledger', () => {
   afterEach(() => vi.useRealTimers());
 
   it('locks denomination and honors the original amount on a pending buy-in', () => {
-    const room = new Room('Host');
-    const host = room.authenticate(room.hostToken)!;
+    const { room, token } = Room.create('Host');
+    const host = room.authenticate(token)!;
     const guest = guestSeat(room, host, 'Guest');
     const original = { ...view(room, host).settings, smallBlind: 25, bigBlind: 50, precision: 2 as const };
     expect(() => send(room, guest, { type: 'update-settings', settings: original })).toThrow('Only the host');

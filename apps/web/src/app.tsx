@@ -297,7 +297,7 @@ function PokerRoom({ roomId }: { roomId: string }) {
   const betweenHands = !hand || hand.street === 'complete';
   const controls = { view, precision, disabled, betweenHands, send: (operation: RoomOperation) => void send(operation) };
   const requests = view.joinRequests.length + view.buyInRequests.length;
-  const { paused, turnSeconds } = view.clock;
+  const { paused, recovered, turnSeconds } = view.clock;
   const stakes = !betweenHands && hand ? hand : settings;
   const pendingStakes = !betweenHands && hand && (
     hand.smallBlind !== settings.smallBlind || hand.bigBlind !== settings.bigBlind || hand.ante !== settings.ante
@@ -311,7 +311,7 @@ function PokerRoom({ roomId }: { roomId: string }) {
       {view.isHost && !view.ended && hand && requests > 0 && <p className="room-info"><a href="#host-controls">Review {requests} {requests === 1 ? 'request' : 'requests'}</a></p>}
       {disconnected && <p role="status" className="connection">Reconnecting to the room…</p>}
       {view.ended && <p role="status" className="connection">Session ended. <a href="/">Create a room</a></p>}
-      {paused && <p role="status" className="connection">Table paused.</p>}
+      {paused && <p role="status" className="connection">{recovered ? 'Hand recovered. Waiting for the host to resume.' : 'Table paused.'}</p>}
       {((view.isHost && !view.ended) || settings.precision > 0) && (
         <details className="panel table-settings">
           <summary>{view.isHost && !view.ended ? 'Table settings' : 'Chip display'}</summary>

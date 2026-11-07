@@ -57,7 +57,7 @@ export type RoomView =
       settings: TableSettings;
       denominationLocked: boolean;
       ended: boolean;
-      clock: { turnSeconds: number; deadline: number | null; paused: boolean; remainingMs: number | null };
+      clock: { turnSeconds: number; deadline: number | null; paused: boolean; recovered: boolean; remainingMs: number | null };
       lastTimeout: { playerId: string; action: 'check' | 'fold' } | null;
       handNumber: number;
       hand: ReturnType<typeof playerView> | null;

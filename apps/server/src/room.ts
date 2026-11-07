@@ -1,6 +1,6 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
-  applyAction, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView,
+  applyAction, assertHandInvariants, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView,
   type Action, type HandState, type Positions, type SeatedPlayer,
 } from '@brazypoker/engine';
 import type { LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
@@ -16,7 +16,7 @@ export const roomIdPattern = /^[0-9a-f]{24}$/;
 
 interface Member {
   id: string;
-  token: string;
+  tokenHash: string;
   nickname: string;
   admitted: boolean;
   seat: number | null;
@@ -26,39 +26,121 @@ interface Member {
   leaving: boolean;
 }
 
-function newMember(nickname: string, seat: number | null): Member {
-  return {
-    id: randomUUID(), token: randomBytes(32).toString('hex'), nickname, admitted: seat !== null,
+function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function newMember(nickname: string, seat: number | null): { member: Member; token: string } {
+  const token = randomBytes(32).toString('hex');
+  const member: Member = {
+    id: randomUUID(), tokenHash: hashToken(token), nickname, admitted: seat !== null,
     seat, stack: 0, entry: 'ready', buyInRequest: null, leaving: false,
   };
+  return { member, token };
 }
 
 type DealPlan = { players: SeatedPlayer[]; positions: Positions };
+type Timeout = { playerId: string; action: 'check' | 'fold' };
+
+export interface RoomSnapshot {
+  format: 1;
+  id: string;
+  version: number;
+  hostId: string;
+  members: Member[];
+  ledger: LedgerEntry[];
+  accepted: [string, string][];
+  handNumber: number;
+  hand: HandState | null;
+  settings: TableSettings;
+  ended: boolean;
+  clock: { paused: boolean; recovered: boolean; handTurnSeconds: number; deadline: number | null; remainingMs: number | null };
+  lastTimeout: Timeout | null;
+}
 
 export class Room {
-  readonly id = randomBytes(12).toString('hex');
+  readonly id: string;
   readonly #host: Member;
-  readonly #members = new Map<string, Member>();
-  readonly #ledger: LedgerEntry[] = [];
-  readonly #accepted = new Map<string, string>();
-  #version = 0;
-  #handNumber = 0;
-  #hand: HandState | null = null;
-  #settings = { ...defaultSettings };
-  #ended = false;
-  #paused = false;
-  #handTurnSeconds = 0;
-  #deadline: number | null = null;
-  #pausedRemaining: number | null = null;
-  #lastTimeout: { playerId: string; action: 'check' | 'fold' } | null = null;
+  readonly #members: Map<string, Member>;
+  readonly #ledger: LedgerEntry[];
+  readonly #accepted: Map<string, string>;
+  #version: number;
+  #handNumber: number;
+  #hand: HandState | null;
+  #settings: TableSettings;
+  #ended: boolean;
+  #paused: boolean;
+  #recovered: boolean;
+  #handTurnSeconds: number;
+  #deadline: number | null;
+  #pausedRemaining: number | null;
+  #lastTimeout: Timeout | null;
 
-  constructor(nickname: string) {
-    this.#host = newMember(nickname, 0);
-    this.#members.set(this.#host.id, this.#host);
+  private constructor(state: RoomSnapshot) {
+    this.id = state.id;
+    this.#members = new Map(state.members.map((member) => [member.id, member]));
+    const host = this.#members.get(state.hostId);
+    if (!host?.admitted) throw new Error('Saved room has no host.');
+    this.#host = host;
+    this.#ledger = state.ledger;
+    this.#accepted = new Map(state.accepted);
+    this.#version = state.version;
+    this.#handNumber = state.handNumber;
+    this.#hand = state.hand;
+    this.#settings = state.settings;
+    this.#ended = state.ended;
+    this.#paused = state.clock.paused;
+    this.#recovered = state.clock.recovered;
+    this.#handTurnSeconds = state.clock.handTurnSeconds;
+    this.#deadline = state.clock.deadline;
+    this.#pausedRemaining = state.clock.paused ? state.clock.remainingMs : null;
+    this.#lastTimeout = state.lastTimeout;
   }
 
-  get hostToken(): string {
-    return this.#host.token;
+  static create(nickname: string): { room: Room; token: string } {
+    const { member, token } = newMember(nickname, 0);
+    const room = new Room({
+      format: 1, id: randomBytes(12).toString('hex'), version: 0,
+      hostId: member.id, members: [member], ledger: [], accepted: [],
+      handNumber: 0, hand: null, settings: { ...defaultSettings }, ended: false,
+      clock: { paused: false, recovered: false, handTurnSeconds: 0, deadline: null, remainingMs: null },
+      lastTimeout: null,
+    });
+    return { room, token };
+  }
+
+  static recover(state: RoomSnapshot): Room {
+    const room = new Room(state);
+    if (state.hand) assertHandInvariants(state.hand);
+    if (room.#activeHand() && !room.#recovered) {
+      room.#paused = true;
+      room.#recovered = true;
+      room.#pausedRemaining = state.clock.remainingMs;
+      room.#deadline = null;
+      room.#version++;
+    }
+    return room;
+  }
+
+  snapshot(now = Date.now()): RoomSnapshot {
+    return structuredClone({
+      format: 1 as const, id: this.id, version: this.#version,
+      hostId: this.#host.id, members: [...this.#members.values()], ledger: this.#ledger,
+      accepted: [...this.#accepted], handNumber: this.#handNumber, hand: this.#hand,
+      settings: this.#settings, ended: this.#ended, lastTimeout: this.#lastTimeout,
+      clock: {
+        paused: this.#paused, recovered: this.#recovered, handTurnSeconds: this.#handTurnSeconds,
+        deadline: this.#deadline, remainingMs: this.#remainingMs(now),
+      },
+    });
+  }
+
+  fork(): Room {
+    return new Room(this.snapshot());
+  }
+
+  get version(): number {
+    return this.#version;
   }
 
   get turnDeadline(): number | null {
@@ -66,8 +148,10 @@ export class Room {
   }
 
   authenticate(token: string | undefined): string | undefined {
+    if (!token || !/^[a-f0-9]{64}$/.test(token)) return undefined;
+    const hash = hashToken(token);
     for (const member of this.#members.values()) {
-      if (member.token === token) return member.id;
+      if (member.tokenHash === hash) return member.id;
     }
     return undefined;
   }
@@ -81,14 +165,18 @@ export class Room {
     if (members.some((member) => member.nickname.toLowerCase() === nickname.toLowerCase())) {
       throw new RoomError('That nickname is already in use.', 409);
     }
-    const member = newMember(nickname, null);
+    const { member, token: newToken } = newMember(nickname, null);
     this.#members.set(member.id, member);
     this.#version++;
-    return member.token;
+    return newToken;
   }
 
   #activeHand(): HandState | null {
     return this.#hand && this.#hand.street !== 'complete' ? this.#hand : null;
+  }
+
+  #remainingMs(now: number): number | null {
+    return this.#deadline === null ? this.#pausedRemaining : Math.max(0, this.#deadline - now);
   }
 
   #hasUnreservedSeat(): boolean {
@@ -145,8 +233,8 @@ export class Room {
       ended: this.#ended,
       clock: {
         turnSeconds: active ? this.#handTurnSeconds : this.#settings.turnSeconds,
-        paused: this.#paused, deadline: this.#deadline,
-        remainingMs: this.#deadline === null ? this.#pausedRemaining : Math.max(0, this.#deadline - Date.now()),
+        paused: this.#paused, recovered: this.#recovered, deadline: this.#deadline,
+        remainingMs: this.#remainingMs(Date.now()),
       },
       lastTimeout: this.#lastTimeout,
       hand: this.#hand && playerView(this.#hand, member.id),
@@ -251,6 +339,7 @@ export class Room {
         this.#requireHost(member);
         if (!this.#paused) throw new RoomError('The table is already running.', 409);
         this.#paused = false;
+        this.#recovered = false;
         this.#deadline = this.#pausedRemaining === null ? null : now + this.#pausedRemaining;
         this.#pausedRemaining = null;
         break;

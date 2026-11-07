@@ -1,14 +1,19 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import type { ClientEvents, ServerEvents } from '@brazypoker/protocol';
 import { commandFrom, nicknameFrom, RoomError } from './room-input.js';
-import { Room, roomIdPattern } from './room.js';
+import { RoomDirectory, RoomSaveError, SqliteRoomStore } from './room-store.js';
+import { roomIdPattern, type Room } from './room.js';
 
 const port = Number(process.env.PORT ?? 3001);
 const secureCookies = process.env.COOKIE_SECURE === '1';
-const rooms = new Map<string, Room>();
+const databasePath = process.env.POKER_DB_PATH ?? fileURLToPath(new URL('../data/rooms.sqlite', import.meta.url));
+const storage = new SqliteRoomStore(databasePath);
+const rooms = new RoomDirectory(storage);
 const roomLimit = 100;
-const timers = new Map<Room, { deadline: number; handle: NodeJS.Timeout }>();
+const timers = new Map<string, { deadline: number; handle: NodeJS.Timeout }>();
+let stopping = false;
 
 function sameOrigin(request: IncomingMessage): boolean {
   const { origin, host } = request.headers;
@@ -28,7 +33,7 @@ function tokenFrom(request: IncomingMessage, room: Room): string | undefined {
 
 function setRoomCookie(response: ServerResponse, room: Room, token: string): void {
   const secure = secureCookies ? '; Secure' : '';
-  response.setHeader('Set-Cookie', `${cookieName(room)}=${token}; Path=/; HttpOnly; SameSite=Strict${secure}`);
+  response.setHeader('Set-Cookie', `${cookieName(room)}=${token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict${secure}`);
 }
 
 async function readNickname(request: IncomingMessage): Promise<string> {
@@ -67,24 +72,24 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   }
 
   try {
+    if (stopping) throw new RoomError('The server is restarting. Try again.', 503);
     if (!sameOrigin(request)) throw new RoomError('This request came from another site.', 403);
     const nickname = await readNickname(request);
+    if (stopping) throw new RoomError('The server is restarting. Try again.', 503);
     if (create) {
       if (rooms.size >= roomLimit) throw new RoomError('The server has reached its room limit.', 503);
-      const room = new Room(nickname);
-      rooms.set(room.id, room);
-      setRoomCookie(response, room, room.hostToken);
+      const { room, token } = rooms.create(nickname);
+      setRoomCookie(response, room, token);
       response.writeHead(201).end(JSON.stringify({ roomId: room.id }));
       return;
     }
 
-    const room = rooms.get(invite!);
-    if (!room) throw new RoomError('Room not found.', 404);
-    setRoomCookie(response, room, room.join(nickname, tokenFrom(request, room)));
-    broadcast(room);
-    response.writeHead(200).end(JSON.stringify({ roomId: room.id }));
+    const joined = rooms.change(invite!, (room) => room.join(nickname, tokenFrom(request, room)));
+    setRoomCookie(response, joined.room, joined.result);
+    if (joined.changed) broadcast(joined.room);
+    response.writeHead(200).end(JSON.stringify({ roomId: joined.room.id }));
   } catch (error) {
-    if (!(error instanceof RoomError)) console.error(error);
+    if (!(error instanceof RoomError) || error instanceof RoomSaveError) console.error(error);
     const status = error instanceof RoomError ? error.status : 500;
     const message = error instanceof RoomError ? error.message : 'Unable to process the room request.';
     response.writeHead(status).end(JSON.stringify({ error: message }));
@@ -92,7 +97,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
 }
 
 const server = createServer((request, response) => void handleRequest(request, response));
-const io = new Server<ClientEvents, ServerEvents, Record<never, never>, { room?: Room; memberId?: string }>(server, {
+const io = new Server<ClientEvents, ServerEvents, Record<never, never>, { roomId?: string; memberId?: string }>(server, {
   serveClient: false,
   maxHttpBufferSize: 4096,
   allowRequest: (request, accept) => accept(null, sameOrigin(request)),
@@ -112,28 +117,40 @@ function broadcast(room: Room): void {
   }
 }
 
-function scheduleTurn(room: Room): void {
-  const existing = timers.get(room);
+function scheduleTurn(room: Room, retryDelay = 0): void {
+  const roomId = room.id;
+  const existing = timers.get(roomId);
   const deadline = room.turnDeadline;
   if (existing?.deadline === deadline) return;
   if (existing) {
     clearTimeout(existing.handle);
-    timers.delete(room);
+    timers.delete(roomId);
   }
-  if (deadline === null) return;
+  if (deadline === null || stopping) return;
 
   const handle = setTimeout(() => {
-    if (timers.get(room)?.handle !== handle) return;
-    timers.delete(room);
+    if (timers.get(roomId)?.handle !== handle) return;
+    timers.delete(roomId);
     try {
-      if (room.expireTurn()) broadcast(room);
-      scheduleTurn(room);
+      advanceExpired(roomId, Date.now());
+      scheduleTurn(rooms.get(roomId)!);
     } catch (error) {
       console.error(error);
+      if (error instanceof RoomSaveError) scheduleTurn(rooms.get(roomId)!, 1000);
     }
-  }, Math.max(0, deadline - Date.now()));
+  }, Math.max(retryDelay, deadline - Date.now()));
   handle.unref();
-  timers.set(room, { deadline, handle });
+  timers.set(roomId, { deadline, handle });
+}
+
+function advanceExpired(roomId: string, now: number): void {
+  const deadline = rooms.get(roomId)?.turnDeadline;
+  if (deadline == null || now < deadline) return;
+  const expired = rooms.change(roomId, (room) => room.expireTurn(now));
+  if (expired.changed) {
+    broadcast(expired.room);
+    scheduleTurn(expired.room);
+  }
 }
 
 io.use((socket, next) => {
@@ -145,36 +162,37 @@ io.use((socket, next) => {
   if (!room) return next(new Error('ROOM_NOT_FOUND'));
   const memberId = room.authenticate(tokenFrom(socket.request, room));
   if (!memberId) return next(new Error('JOIN_REQUIRED'));
-  socket.data = { room, memberId };
+  socket.data = { roomId, memberId };
   next();
 });
 
 io.on('connection', (socket) => {
-  socket.emit('server:ready', { protocolVersion: 3 });
-  const { room, memberId } = socket.data;
-  if (!room || !memberId) return;
-  const view = room.view(memberId);
+  socket.emit('server:ready', { protocolVersion: 4 });
+  const { roomId, memberId } = socket.data;
+  if (!roomId || !memberId) return;
+  const view = rooms.get(roomId)?.view(memberId);
   if (!view) {
     socket.emit('room:declined');
     return;
   }
-  void socket.join(room.id);
+  void socket.join(roomId);
   socket.emit('room:state', view);
   socket.on('room:command', (input, acknowledge) => {
     if (typeof acknowledge !== 'function') return;
     try {
+      if (stopping) throw new RoomError('The server is restarting. Try again.', 503);
       const now = Date.now();
-      if (room.expireTurn(now)) {
-        broadcast(room);
-        scheduleTurn(room);
+      advanceExpired(roomId, now);
+      const command = commandFrom(input);
+      const updated = rooms.change(roomId, (room) => room.execute(memberId, command, now));
+      if (updated.changed) {
+        broadcast(updated.room);
+        scheduleTurn(updated.room);
       }
-      room.execute(memberId, commandFrom(input), now);
-      broadcast(room);
-      scheduleTurn(room);
       acknowledge({ ok: true });
     } catch (error) {
-      if (!(error instanceof RoomError)) console.error(error);
-      const current = room.view(memberId);
+      if (!(error instanceof RoomError) || error instanceof RoomSaveError) console.error(error);
+      const current = rooms.get(roomId)?.view(memberId);
       if (current) socket.emit('room:state', current);
       acknowledge({ ok: false, error: error instanceof RoomError ? error.message : 'The action could not be processed.' });
     }
@@ -186,6 +204,30 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`Poker server listening on ${typeof address === 'object' ? address?.port : port}`);
 });
 
+const clockCheckpoint = setInterval(() => {
+  if (timers.size === 0) return;
+  try {
+    rooms.checkpointClocks(Date.now());
+  } catch (error) {
+    console.error(error);
+  }
+}, 1000);
+clockCheckpoint.unref();
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => io.close(() => process.exit(0)));
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    clearInterval(clockCheckpoint);
+    for (const timer of timers.values()) clearTimeout(timer.handle);
+    try {
+      rooms.checkpointClocks(Date.now());
+    } catch (error) {
+      console.error(error);
+    }
+    void io.close(() => {
+      storage.close();
+      process.exit(0);
+    });
+  });
 }
