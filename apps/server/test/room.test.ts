@@ -138,6 +138,9 @@ describe('room seats and ledger', () => {
     expect(room.expireTurn()).toBe(true);
     expect(view(room, guest).lastTimeout).toEqual({ playerId: host, action: 'fold' });
     expect(view(room, guest).hand?.street).toBe('complete');
+    expect(room.readHistory(guest, null).hands[0]?.actions).toEqual([
+      { playerId: host, street: 'preflop', type: 'fold', amount: null, timedOut: true },
+    ]);
     expect(room.turnDeadline).toBeNull();
     expect(() => send(room, guest, { type: 'end-session' })).toThrow('Only the host');
     const command = { type: 'end-session', expectedVersion: view(room, host).version, requestId: 'close' } as const;
@@ -248,5 +251,41 @@ describe('room seats and ledger', () => {
     expect(view(room, host).canDeal).toBe(true);
     send(room, host, { type: 'deal' });
     expect(view(room, host).hand?.positions).toMatchObject({ button: 0, smallBlind: 0, bigBlind: 1 });
+  });
+
+  it('retains fifty hands and paginates them without repeats', () => {
+    const { room, host } = table(2);
+    const pendingToken = room.join('Pending guest', undefined);
+    const pending = room.authenticate(pendingToken)!;
+    expect(() => room.readHistory(pending, null)).toThrow('approve');
+    expect(() => room.readHistory(host, 1.5)).toThrow('Invalid history cursor');
+    for (let number = 1; number <= 51; number++) {
+      send(room, host, { type: 'deal' });
+      foldToWinner(room, host);
+    }
+    expect(view(room, host).history).toEqual({ latest: 51, count: 50, earlierUnavailable: true });
+    let before: number | null = null;
+    const numbers: number[] = [];
+    do {
+      const page = room.readHistory(host, before);
+      numbers.push(...page.hands.map(({ number }) => number));
+      before = page.nextBefore;
+    } while (before !== null);
+    expect(numbers).toEqual(Array.from({ length: 50 }, (_, index) => 51 - index));
+  });
+
+  it('opens a pre-history snapshot and preserves the last result without inventing actions', () => {
+    const { room, host, players } = table(2);
+    const guest = players[1]!;
+    send(room, host, { type: 'deal' });
+    foldToWinner(room, host);
+    const snapshot = room.snapshot();
+    delete snapshot.history;
+    const restored = Room.recover(snapshot);
+    const { hands } = restored.readHistory(guest, null);
+    expect(hands).toHaveLength(1);
+    expect(hands[0]).toMatchObject({ number: 1, completedAt: null, fullActionLog: false, actions: [], showdown: false });
+    expect(hands[0]?.players.find(({ id }) => id === host)?.cards).toEqual([]);
+    expect(hands[0]?.players.find(({ id }) => id === guest)?.cards).toHaveLength(2);
   });
 });

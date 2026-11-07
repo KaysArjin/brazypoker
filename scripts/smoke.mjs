@@ -127,7 +127,9 @@ async function verifyMultiplayer(baseUrl) {
   const request = await waitForView(host, (view) => view.joinRequests?.some((entry) => entry.nickname === 'Guest'));
 
   const send = (client, command) => client.timeout(5000).emitWithAck('room:command', command);
+  const history = (client, before = null) => client.timeout(5000).emitWithAck('room:history', before);
   const command = (view, operation) => ({ requestId: crypto.randomUUID(), expectedVersion: view.version, ...operation });
+  assert.equal((await history(guest)).ok, false);
   assert.equal((await send(guest, command(request, { type: 'deal' }))).ok, false);
   assert.equal((await send(host, command(request, { type: 'deal' }))).ok, false);
   assert.deepEqual(await send(host, command(request, { type: 'approve', guestId: request.joinRequests[0].id })), { ok: true });
@@ -171,6 +173,7 @@ async function verifyMultiplayer(baseUrl) {
   }
   assert.deepEqual(await send(host, deal), { ok: true });
   const first = await waitForView(host, (view) => view.handNumber === 1);
+  assert.deepEqual(await history(host), { ok: true, hands: [], nextBefore: null });
   const guestFirst = await waitForView(guest, (view) => view.handNumber === 1);
   const cardsOf = (view, own) => view.hand.players.find((player) => (player.id === view.viewerId) === own).cards;
   assert.equal(first.hand.actor, first.viewerId);
@@ -250,6 +253,16 @@ async function verifyMultiplayer(baseUrl) {
   assert.equal(current.ledger.balances.reduce((sum, balance) => sum + balance.profitLoss, 0), 0);
   assert.equal(Object.values(current.hand.payouts).reduce((sum, chips) => sum + chips, 0), 20);
   assert.equal(cardsOf(current, false).length, 2);
+  const firstHistory = await history(restored);
+  assert.equal(firstHistory.hands.length, 1);
+  assert.deepEqual(firstHistory.hands[0].board, expectedBoard);
+  assert.deepEqual(firstHistory.hands[0].actions.filter((action) => action.type === 'call'), [
+    { playerId: current.viewerId, street: 'preflop', type: 'call', amount: 5, timedOut: false },
+  ]);
+  assert.equal(firstHistory.hands[0].actions.length, 8);
+  assert.ok(firstHistory.hands[0].players.every(({ cards }) => cards.length === 2));
+  assert.equal(Object.hasOwn(firstHistory.hands[0], 'deck'), false);
+  assert.equal(Object.hasOwn(firstHistory.hands[0], 'burns'), false);
 
   assert.deepEqual(await send(restored, command(current, { type: 'deal' })), { ok: true });
   const second = await waitForView(guest, (view) => view.handNumber === 2);
@@ -260,6 +273,18 @@ async function verifyMultiplayer(baseUrl) {
   assert.deepEqual(await send(guest, act(second, { type: 'fold' })), { ok: true });
   const ended = await waitForView(restored, (view) => view.handNumber === 2 && view.hand.street === 'complete');
   assert.deepEqual(cardsOf(ended, false), []);
+  const historyBeforeRestart = await history(guest);
+  assert.deepEqual(historyBeforeRestart.hands.map(({ number }) => number), [2, 1]);
+  assert.deepEqual(historyBeforeRestart.hands[0].players.map(({ cards }) => cards.length), [0, 2]);
+  assert.equal((await history(guest, -1)).ok, false);
+  assert.deepEqual((await history(guest, 2)).hands.map(({ number }) => number), [1]);
+  assert.deepEqual(await send(restored, command(ended, { type: 'end-session' })), { ok: true });
+
+  await stopServer();
+  baseUrl = `http://127.0.0.1:${await startServer()}`;
+  const finalGuest = await connectSeated(baseUrl, roomId, guestCookie);
+  assert.equal(views.get(finalGuest).ended, true);
+  assert.deepEqual(await history(finalGuest), historyBeforeRestart);
 }
 
 try {
@@ -276,7 +301,7 @@ try {
       if (data.startsWith('0')) socket.send('40');
       if (data.startsWith('42')) {
         try {
-          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 4 }]);
+          assert.deepEqual(JSON.parse(data.slice(2)), ['server:ready', { protocolVersion: 5 }]);
           clearTimeout(timeout); resolve();
         } catch (error) { clearTimeout(timeout); reject(error); }
       }
@@ -288,7 +313,7 @@ try {
     assert.equal(new Set(deck).size, 52);
   }
   await verifyMultiplayer(`http://127.0.0.1:${port}`);
-  console.log('Smoke passed: room admission, private cards, failed-write rollback, restart recovery, command retries, and payout from the original deck.');
+  console.log('Smoke passed: room admission, private cards, failed-write rollback, restart recovery, payout, and persistent hand history.');
 } finally {
   for (const client of clients) client.disconnect();
   socket?.close();

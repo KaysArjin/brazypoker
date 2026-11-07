@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import type { ClientEvents, RoomCommand, RoomOperation, RoomView, ServerEvents } from '@brazypoker/protocol';
 
@@ -63,5 +63,11 @@ export function useRoom(roomId: string) {
     }
   }
 
-  return { view, connection, busy, error, send };
+  const loadHistory = useCallback(async (before: number | null) => {
+    const socket = socketRef.current;
+    if (!socket?.connected) throw new Error('The table is reconnecting.');
+    return socket.timeout(3500).emitWithAck('room:history', before);
+  }, []);
+
+  return { view, connection, busy, error, send, loadHistory };
 }

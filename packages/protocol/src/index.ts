@@ -1,4 +1,4 @@
-import type { Action, playerView } from '@brazypoker/engine';
+import type { Action, Card, Pot, Street, playerView } from '@brazypoker/engine';
 
 export interface Player {
   id: string;
@@ -39,6 +39,33 @@ export interface LedgerBalance {
   profitLoss: number | null;
 }
 
+export interface HistoryAction {
+  playerId: string;
+  street: Exclude<Street, 'complete'>;
+  type: 'check' | 'fold' | 'call' | 'bet' | 'raise' | 'all-in';
+  amount: number | null;
+  timedOut: boolean;
+}
+
+export interface HistoryHand {
+  id: string;
+  number: number;
+  completedAt: string | null;
+  smallBlind: number;
+  bigBlind: number;
+  ante: number;
+  board: Card[];
+  showdown: boolean;
+  players: { id: string; nickname: string; folded: boolean; cards: Card[]; stack: number }[];
+  actions: HistoryAction[];
+  fullActionLog: boolean;
+  pots: Pot[];
+  payouts: Record<string, number>;
+  refunds: Record<string, number>;
+}
+
+export type HistoryResult = { ok: true; hands: HistoryHand[]; nextBefore: number | null } | { ok: false; error: string };
+
 export type RoomView =
   | { status: 'pending' }
   | { status: 'closed' }
@@ -60,6 +87,7 @@ export type RoomView =
       clock: { turnSeconds: number; deadline: number | null; paused: boolean; recovered: boolean; remainingMs: number | null };
       lastTimeout: { playerId: string; action: 'check' | 'fold' } | null;
       handNumber: number;
+      history: { latest: number | null; count: number; earlierUnavailable: boolean };
       hand: ReturnType<typeof playerView> | null;
     };
 
@@ -78,6 +106,7 @@ export type CommandResult = { ok: true } | { ok: false; error: string };
 
 export interface ClientEvents {
   'room:command': (command: RoomCommand, acknowledge: (result: CommandResult) => void) => void;
+  'room:history': (before: number | null, acknowledge: (result: HistoryResult) => void) => void;
 }
 
 export interface ServerEvents {

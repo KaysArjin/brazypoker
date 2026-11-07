@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { formatAmount, parseAmount } from '@brazypoker/engine';
 import type { Player, RoomOperation, RoomView } from '@brazypoker/protocol';
+import { Card } from './card';
 import { chips } from './chips';
+import { HandHistory } from './hand-history';
 import { Ledger } from './ledger';
 import { useRoom } from './room-connection';
 import { SettingsForm } from './settings';
@@ -76,26 +78,6 @@ function Invite() {
       </div>
       <span className="muted" role="status">{notice}</span>
     </div>
-  );
-}
-
-const suits: Record<string, { symbol: string; name: string }> = {
-  c: { symbol: '♣', name: 'clubs' }, d: { symbol: '♦', name: 'diamonds' },
-  h: { symbol: '♥', name: 'hearts' }, s: { symbol: '♠', name: 'spades' },
-};
-const ranks: Record<string, string> = { A: 'Ace', K: 'King', Q: 'Queen', J: 'Jack', T: '10' };
-
-function Card({ card, hidden }: { card?: string; hidden?: boolean }) {
-  if (!card) return <span className={`card ${hidden ? 'card-back' : 'card-empty'}`} aria-hidden="true" />;
-  const rank = card[0]!;
-  const suitKey = card[1]!;
-  const suit = suits[suitKey]!;
-  const red = suitKey === 'd' || suitKey === 'h';
-  return (
-    <span className={`card card-face${red ? ' red' : ''}`} role="img" aria-label={`${ranks[rank] ?? rank} of ${suit.name}`}>
-      <span aria-hidden="true">{rank === 'T' ? '10' : rank}</span>
-      <span aria-hidden="true">{suit.symbol}</span>
-    </span>
   );
 }
 
@@ -280,7 +262,7 @@ function SeatControls({ view, precision, disabled, betweenHands, send }: RoomCon
 }
 
 function PokerRoom({ roomId }: { roomId: string }) {
-  const { view, connection, busy, error, send } = useRoom(roomId);
+  const { view, connection, busy, error, send, loadHistory } = useRoom(roomId);
   const [wholeChips, setWholeChips] = useState(() => localStorage.getItem('brazy-chip-display') === 'whole');
   if (connection === 'missing') return <p role="status">This room is unavailable. <a href="/">Create a room</a></p>;
   if (connection === 'join' || connection === 'declined') return <RoomForm roomId={roomId} declined={connection === 'declined'} />;
@@ -355,6 +337,8 @@ function PokerRoom({ roomId }: { roomId: string }) {
       {!view.ended && <SeatControls {...controls} />}
       {view.isHost && !view.ended && hand && <HostControls {...controls} />}
       <Ledger ledger={view.ledger} precision={precision} ended={view.ended} />
+      <HandHistory history={view.history} viewerId={view.viewerId} precision={precision}
+        connected={!disconnected} load={loadHistory} />
     </>
   );
 }

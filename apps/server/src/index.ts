@@ -167,7 +167,7 @@ io.use((socket, next) => {
 });
 
 io.on('connection', (socket) => {
-  socket.emit('server:ready', { protocolVersion: 4 });
+  socket.emit('server:ready', { protocolVersion: 5 });
   const { roomId, memberId } = socket.data;
   if (!roomId || !memberId) return;
   const view = rooms.get(roomId)?.view(memberId);
@@ -177,6 +177,17 @@ io.on('connection', (socket) => {
   }
   void socket.join(roomId);
   socket.emit('room:state', view);
+  socket.on('room:history', (before, acknowledge) => {
+    if (typeof acknowledge !== 'function') return;
+    try {
+      const room = rooms.get(roomId);
+      if (!room) throw new RoomError('Room not found.', 404);
+      acknowledge(room.readHistory(memberId, before));
+    } catch (error) {
+      if (!(error instanceof RoomError)) console.error(error);
+      acknowledge({ ok: false, error: error instanceof RoomError ? error.message : 'Hand history could not be loaded.' });
+    }
+  });
   socket.on('room:command', (input, acknowledge) => {
     if (typeof acknowledge !== 'function') return;
     try {

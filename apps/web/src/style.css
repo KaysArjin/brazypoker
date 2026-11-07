@@ -118,6 +118,20 @@ button:disabled { opacity: .52; cursor: default; }
 .transactions ul { list-style: none; margin: .4rem 0 0; padding: 0; }
 .transactions li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .35rem .75rem; padding: .3rem 0; }
 
+.hand-history { margin-top: 1rem; }
+.hand-history summary { cursor: pointer; }
+.hand-history > summary { font-weight: 650; }
+.history-body { display: grid; gap: .75rem; margin-top: .75rem; }
+.history-hand { border: 1px solid var(--line); border-radius: .5rem; padding: .65rem .75rem; }
+.history-hand summary span { margin-left: .65rem; overflow-wrap: anywhere; }
+.history-hand h3, .history-hand h4 { font-size: .95rem; margin: 0 0 .35rem; }
+.history-players, .history-lines { list-style: none; margin: 0; padding: 0; }
+.history-players li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem .75rem; padding: .4rem 0; border-bottom: 1px solid var(--line); }
+.history-players .card { width: 1.8rem; font-size: .8rem; }
+.history-lines li, .history-street li { padding-block: .2rem; overflow-wrap: anywhere; }
+.history-street { margin-top: .45rem; }
+.history-street ol { margin: 0; padding-left: 1.5rem; }
+
 @media (max-width: 40rem) {
   .opponents { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 13rem; overflow: auto; }
   .opponents:has(.seat:only-child) { grid-template-columns: 1fr; }

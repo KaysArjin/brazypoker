@@ -3,7 +3,8 @@ import {
   applyAction, assertHandInvariants, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView,
   type Action, type HandState, type Positions, type SeatedPlayer,
 } from '@brazypoker/engine';
-import type { LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
+import type { HistoryResult, LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
+import { completedHand, historyForViewer, historyLimit, historyPageSize, recordAction, type SavedHistory } from './hand-history.js';
 import { RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
@@ -56,6 +57,7 @@ export interface RoomSnapshot {
   ended: boolean;
   clock: { paused: boolean; recovered: boolean; handTurnSeconds: number; deadline: number | null; remainingMs: number | null };
   lastTimeout: Timeout | null;
+  history?: SavedHistory;
 }
 
 export class Room {
@@ -75,6 +77,7 @@ export class Room {
   #deadline: number | null;
   #pausedRemaining: number | null;
   #lastTimeout: Timeout | null;
+  readonly #history: SavedHistory;
 
   private constructor(state: RoomSnapshot) {
     this.id = state.id;
@@ -95,6 +98,10 @@ export class Room {
     this.#deadline = state.clock.deadline;
     this.#pausedRemaining = state.clock.paused ? state.clock.remainingMs : null;
     this.#lastTimeout = state.lastTimeout;
+    this.#history = state.history ?? { completed: [], activeActions: [], fullActionLog: state.hand === null };
+    if (!state.history && state.hand?.street === 'complete') {
+      this.#history.completed.push(completedHand(state.hand, state.handNumber, null, this.#history, (id) => this.#nickname(id)));
+    }
   }
 
   static create(nickname: string): { room: Room; token: string } {
@@ -127,7 +134,7 @@ export class Room {
       format: 1 as const, id: this.id, version: this.#version,
       hostId: this.#host.id, members: [...this.#members.values()], ledger: this.#ledger,
       accepted: [...this.#accepted], handNumber: this.#handNumber, hand: this.#hand,
-      settings: this.#settings, ended: this.#ended, lastTimeout: this.#lastTimeout,
+      settings: this.#settings, ended: this.#ended, lastTimeout: this.#lastTimeout, history: this.#history,
       clock: {
         paused: this.#paused, recovered: this.#recovered, handTurnSeconds: this.#handTurnSeconds,
         deadline: this.#deadline, remainingMs: this.#remainingMs(now),
@@ -173,6 +180,10 @@ export class Room {
 
   #activeHand(): HandState | null {
     return this.#hand && this.#hand.street !== 'complete' ? this.#hand : null;
+  }
+
+  #nickname(id: string): string {
+    return this.#members.get(id)?.nickname ?? 'Player';
   }
 
   #remainingMs(now: number): number | null {
@@ -237,8 +248,21 @@ export class Room {
         remainingMs: this.#remainingMs(Date.now()),
       },
       lastTimeout: this.#lastTimeout,
+      history: {
+        latest: this.#history.completed.at(-1)?.number ?? null,
+        count: this.#history.completed.length,
+        earlierUnavailable: this.#handNumber - (active ? 1 : 0) > this.#history.completed.length,
+      },
       hand: this.#hand && playerView(this.#hand, member.id),
     };
+  }
+
+  readHistory(memberId: string, before: number | null): Extract<HistoryResult, { ok: true }> {
+    if (!this.#members.get(memberId)?.admitted) throw new RoomError('The host must approve your seat first.', 403);
+    if (before !== null && (!Number.isSafeInteger(before) || before < 1)) throw new RoomError('Invalid history cursor.');
+    const records = this.#history.completed.toReversed().filter((hand) => before === null || hand.number < before);
+    const hands = records.slice(0, historyPageSize).map((hand) => historyForViewer(hand, memberId));
+    return { ok: true, hands, nextBefore: records.length > hands.length ? hands.at(-1)!.number : null };
   }
 
   #balances(active: HandState | null): LedgerBalance[] {
@@ -362,7 +386,7 @@ export class Room {
     const hand = this.#activeHand();
     if (!hand?.actor || this.#deadline === null || now < this.#deadline) return false;
     const type = legalActions(hand, hand.actor).check ? 'check' : 'fold';
-    this.#act(hand, hand.actor, { type }, now);
+    this.#act(hand, hand.actor, { type }, now, true);
     this.#lastTimeout = { playerId: hand.actor, action: type };
     this.#version++;
     return true;
@@ -480,21 +504,24 @@ export class Room {
     for (const player of players) this.#members.get(player.id)!.entry = 'ready';
     this.#hand = hand;
     this.#handNumber++;
+    this.#history.activeActions = [];
+    this.#history.fullActionLog = true;
     this.#lastTimeout = null;
     this.#handTurnSeconds = turnSeconds;
-    if (hand.street === 'complete') this.#settle(hand);
+    if (hand.street === 'complete') this.#settle(hand, now);
     this.#startTurn(now);
   }
 
-  #act(current: HandState, playerId: string, action: Action, now: number): void {
+  #act(current: HandState, playerId: string, action: Action, now: number, timedOut = false): void {
     let hand: HandState;
     try {
       hand = applyAction(current, playerId, action);
     } catch (error) {
       throw new RoomError(error instanceof Error ? error.message : 'Invalid action.');
     }
+    this.#history.activeActions.push(recordAction(current, playerId, action, timedOut));
     this.#hand = hand;
-    if (hand.street === 'complete') this.#settle(hand);
+    if (hand.street === 'complete') this.#settle(hand, now);
     this.#startTurn(now);
   }
 
@@ -502,7 +529,10 @@ export class Room {
     this.#deadline = this.#activeHand() && this.#handTurnSeconds > 0 ? now + this.#handTurnSeconds * 1000 : null;
   }
 
-  #settle(hand: HandState): void {
+  #settle(hand: HandState, now: number): void {
+    this.#history.completed.push(completedHand(hand, this.#handNumber, new Date(now).toISOString(), this.#history, (id) => this.#nickname(id)));
+    if (this.#history.completed.length > historyLimit) this.#history.completed.shift();
+    this.#history.activeActions = [];
     for (const player of hand.players) this.#members.get(player.id)!.stack = player.stack;
     for (const member of this.#members.values()) {
       if (member.leaving) this.#cashOut(member);
