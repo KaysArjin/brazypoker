@@ -1,0 +1,87 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #eeeae1;
+  background: #112b25;
+  color-scheme: dark;
+  font-synthesis: none;
+  --muted: #b8c9c0;
+  --line: #486258;
+  --gold: #e5cf95;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 54rem; margin-inline: auto; padding: 1.5rem clamp(.75rem, 4vw, 2rem) 3rem; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 1.65rem; line-height: 1.2; }
+h2 { font-size: 1.125rem; }
+p { line-height: 1.55; }
+a { color: var(--gold); }
+.site-header { display: grid; gap: .4rem; margin-bottom: 1rem; }
+.site-header a { color: inherit; text-decoration: none; }
+.muted { color: var(--muted); }
+.error { color: #ffb9aa; margin-top: .75rem; }
+.room-info, .connection { margin-bottom: .8rem; }
+
+.panel { background: #19382f; border: 1px solid var(--line); border-radius: .65rem; padding: 1rem; }
+.entry { max-width: 25rem; margin-top: 2rem; }
+.entry form { display: grid; gap: .6rem; margin-top: 1rem; }
+.entry button { justify-self: start; }
+.entry p { margin-top: .75rem; }
+
+input, button { font: inherit; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .35rem; }
+input { min-width: 0; padding: .55rem .7rem; background: #0e2821; color: inherit; }
+button { padding: .5rem .9rem; font-weight: 650; color: #162a20; background: var(--gold); cursor: pointer; }
+button:not(:disabled):hover { filter: brightness(1.12); }
+button.secondary { color: inherit; background: #27483d; }
+button:disabled { opacity: .52; cursor: default; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.inline-form input { flex: 1 1 7rem; }
+.action-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+.lobby { display: grid; gap: .65rem; margin-bottom: 1rem; }
+.invite { display: grid; gap: .35rem; }
+.invite span:empty { display: none; }
+.approval { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
+
+.table {
+  display: grid;
+  justify-items: center;
+  gap: .8rem;
+  padding: 1rem .55rem;
+  background: #23483a;
+  border: 2px solid #526d5b;
+  border-radius: clamp(.8rem, 5vw, 2.2rem);
+}
+.seat { width: min(100%, 18rem); padding: .65rem .75rem; background: #112b25; border: 1px solid var(--line); border-radius: .55rem; }
+.seat.acting { border-color: var(--gold); }
+.seat-info { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.seat-info strong { overflow-wrap: anywhere; }
+.seat-info > span { white-space: nowrap; }
+.seat-status { font-size: .84rem; margin-top: .2rem; }
+.seat .cards { margin-top: .45rem; }
+.empty-seat { align-self: center; padding: .5rem; }
+.board { display: grid; justify-items: center; gap: .35rem; text-align: center; }
+.cards { display: flex; gap: clamp(.2rem, 1.1vw, .45rem); }
+.card {
+  width: clamp(2.1rem, 9vw, 3.3rem);
+  aspect-ratio: 5 / 7;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  gap: .16rem;
+  border-radius: .35rem;
+  font: 700 clamp(.9rem, 3vw, 1.2rem)/1 system-ui, sans-serif;
+}
+.card-face { color: #1c2722; background: #f5f1e6; }
+.card-face.red { color: #a1262b; }
+.card-empty { border: 1px dashed #88a196; }
+.card-back { background: #345b4e; border: 2px solid #88a196; }
+.pot { font-weight: 700; }
+.outcome { min-height: 1.4rem; color: var(--gold); font-weight: 650; }
+.betting, .deal-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: .75rem; }
+.betting form { flex: 1 1 15rem; }
+.betting input { max-width: 7rem; }
+.table + p, .bust { margin-top: .75rem; }

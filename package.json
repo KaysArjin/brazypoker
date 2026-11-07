@@ -1,0 +1,28 @@
+{
+  "name": "brazypoker",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "predev": "npm run build -w @brazypoker/engine",
+    "dev": "concurrently -k -n engine,web,server \"npm run dev -w @brazypoker/engine\" \"npm run dev -w @brazypoker/web\" \"npm run dev -w @brazypoker/server\"",
+    "build": "npm run build -w @brazypoker/engine && npm run build -w @brazypoker/server && npm run build -w @brazypoker/web",
+    "typecheck": "tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p apps/server/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "npm run build && node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "concurrently": "^9.2.0",
+    "socket.io-client": "^4.8.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}

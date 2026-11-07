@@ -1,0 +1,303 @@
+import { assertChips } from './amounts.js';
+import { assertCards, compareRanks, evaluateHand, type Card } from './cards.js';
+import { clockwise, firstPositions, type Positions, type SeatedPlayer } from './positions.js';
+
+export type Street = 'preflop' | 'flop' | 'turn' | 'river' | 'complete';
+export interface Player extends SeatedPlayer {
+  cards: Card[];
+  folded: boolean;
+  streetBet: number;
+  committed: number;
+  actedAt: number | null;
+}
+export interface Pot { amount: number; eligible: string[]; winners: string[] }
+export interface HandState {
+  id: string;
+  rulesVersion: 'holdem-v1';
+  version: number;
+  smallBlind: number;
+  bigBlind: number;
+  ante: number;
+  positions: Positions;
+  players: Player[];
+  deck: Card[];
+  cursor: number;
+  board: Card[];
+  burns: Card[];
+  street: Street;
+  currentBet: number;
+  lastFullRaise: number;
+  actor: string | null;
+  initialChips: number;
+  pots: Pot[];
+  payouts: Record<string, number>;
+  refunds: Record<string, number>;
+  showdown: boolean;
+}
+export interface HandOptions {
+  id: string;
+  players: readonly SeatedPlayer[];
+  deck: readonly Card[];
+  smallBlind: number;
+  bigBlind: number;
+  ante?: number;
+  button: number;
+  positions?: Positions;
+}
+export type Action = { type: 'fold' | 'check' | 'call' | 'all-in' } | { type: 'raise'; to: number };
+export interface LegalActions {
+  fold: boolean;
+  check: boolean;
+  call: number;
+  minRaiseTo: number | null;
+  maxRaiseTo: number | null;
+  allIn: boolean;
+}
+
+function contribute(player: Player, amount: number, street = true): void {
+  const chips = Math.min(player.stack, amount);
+  player.stack -= chips;
+  player.committed += chips;
+  if (street) player.streetBet += chips;
+}
+
+function credit(record: Record<string, number>, id: string, amount: number): void {
+  const previous = Object.hasOwn(record, id) ? record[id]! : 0;
+  Object.defineProperty(record, id, { value: previous + amount, enumerable: true, configurable: true, writable: true });
+}
+
+function draw(state: HandState): Card {
+  const card = state.deck[state.cursor++];
+  if (!card) throw new Error('Deck exhausted');
+  return card;
+}
+
+function participants(state: HandState): Player[] {
+  return state.players.filter((player) => !player.folded);
+}
+
+function canAct(player: Player): boolean { return !player.folded && player.stack > 0; }
+function needsAction(state: HandState, player: Player): boolean {
+  return canAct(player) && (player.actedAt === null || player.streetBet < state.currentBet);
+}
+
+export function legalActions(state: HandState, playerId: string): LegalActions {
+  const empty: LegalActions = { fold: false, check: false, call: 0, minRaiseTo: null, maxRaiseTo: null, allIn: false };
+  if (state.street === 'complete' || state.actor !== playerId) return empty;
+  const player = state.players.find((entry) => entry.id === playerId)!;
+  const owed = Math.max(0, state.currentBet - player.streetBet);
+  const max = player.streetBet + player.stack;
+  const reopened = player.actedAt === null || (player.actedAt === 0 && state.currentBet > 0)
+    || state.currentBet - player.actedAt >= state.lastFullRaise;
+  const opponentsWithChips = participants(state).some((entry) => entry.id !== playerId && entry.stack > 0);
+  const mayRaise = reopened && opponentsWithChips && max > state.currentBet;
+  const minimum = state.currentBet + state.lastFullRaise;
+  return {
+    fold: true,
+    check: owed === 0,
+    call: Math.min(owed, player.stack),
+    minRaiseTo: mayRaise ? Math.min(minimum, max) : null,
+    maxRaiseTo: mayRaise ? max : null,
+    allIn: max <= state.currentBet || mayRaise,
+  };
+}
+
+function refundUncalled(state: HandState): void {
+  const sorted = [...state.players].sort((a, b) => b.streetBet - a.streetBet);
+  const first = sorted[0]!;
+  const excess = first.streetBet - sorted[1]!.streetBet;
+  if (excess > 0) {
+    first.stack += excess;
+    first.streetBet -= excess;
+    first.committed -= excess;
+    credit(state.refunds, first.id, excess);
+  }
+}
+
+export function buildPots(players: readonly Pick<Player, 'id' | 'committed' | 'folded'>[]): Pot[] {
+  const levels = [...new Set(players.map((player) => player.committed).filter((amount) => amount > 0))].sort((a, b) => a - b);
+  let previous = 0;
+  return levels.map((level) => {
+    const contributors = players.filter((player) => player.committed >= level);
+    const amount = (level - previous) * contributors.length;
+    previous = level;
+    return { amount, eligible: contributors.filter((player) => !player.folded).map((player) => player.id), winners: [] };
+  });
+}
+
+function settle(state: HandState): void {
+  refundUncalled(state);
+  const live = participants(state);
+  state.showdown = live.length > 1;
+  state.pots = buildPots(state.players);
+  const ranks = new Map(state.showdown ? live.map((player) => [player.id, evaluateHand([...player.cards, ...state.board])]) : []);
+  for (const pot of state.pots) {
+    // A fold-to-win hand owns the whole pot, including contributions above its own.
+    let winners = live.length === 1 ? [live[0]!] : live.filter((player) => pot.eligible.includes(player.id));
+    if (winners.length === 0) throw new Error('Pot has no eligible winner');
+    if (state.showdown) {
+      const best = winners.reduce((a, b) => compareRanks(ranks.get(a.id)!, ranks.get(b.id)!) >= 0 ? a : b);
+      winners = winners.filter((player) => compareRanks(ranks.get(player.id)!, ranks.get(best.id)!) === 0);
+    }
+    winners = clockwise(winners, state.positions.button);
+    pot.winners = winners.map((player) => player.id);
+    const share = Math.floor(pot.amount / winners.length);
+    const remainder = pot.amount % winners.length;
+    winners.forEach((player, index) => {
+      const amount = share + (index < remainder ? 1 : 0);
+      player.stack += amount;
+      credit(state.payouts, player.id, amount);
+    });
+  }
+  for (const player of state.players) { player.streetBet = 0; player.committed = 0; }
+  state.actor = null;
+  state.street = 'complete';
+  state.currentBet = 0;
+}
+
+function advanceStreet(state: HandState): void {
+  refundUncalled(state);
+  if (state.street === 'river') { settle(state); return; }
+  state.burns.push(draw(state));
+  const count = state.street === 'preflop' ? 3 : 1;
+  for (let i = 0; i < count; i++) state.board.push(draw(state));
+  state.street = state.street === 'preflop' ? 'flop' : state.street === 'flop' ? 'turn' : 'river';
+  state.currentBet = 0;
+  state.lastFullRaise = state.bigBlind;
+  for (const player of state.players) { player.streetBet = 0; player.actedAt = null; }
+}
+
+function progress(state: HandState, afterSeat: number): void {
+  while (state.street !== 'complete') {
+    if (participants(state).length === 1) { settle(state); return; }
+    const actors = state.players.filter(canAct);
+    if (actors.length <= 1) {
+      // No side betting into players who cannot respond; still allow call/fold to a live all-in.
+      state.currentBet = Math.max(...state.players.map((player) => player.streetBet));
+      const lone = actors[0];
+      if (lone && lone.streetBet < state.currentBet) { state.actor = lone.id; return; }
+      advanceStreet(state);
+      afterSeat = state.positions.button;
+      continue;
+    }
+    const next = clockwise(state.players, afterSeat).find((player) => needsAction(state, player));
+    if (next) { state.actor = next.id; return; }
+    advanceStreet(state);
+    afterSeat = state.positions.button;
+  }
+}
+
+export function createHand(options: HandOptions): HandState {
+  if (!options.id || options.players.length < 2 || options.players.length > 9) throw new Error('Hand requires an ID and 2–9 players');
+  for (const amount of [options.smallBlind, options.bigBlind, options.ante ?? 0]) assertChips(amount);
+  if (options.smallBlind === 0 || options.bigBlind < options.smallBlind) throw new Error('Invalid blinds');
+  if (options.deck.length !== 52) throw new Error('A full deck is required');
+  assertCards(options.deck);
+  const ids = new Set<string>();
+  const seats = new Set<number>();
+  let initialChips = 0;
+  for (const player of options.players) {
+    assertChips(player.stack);
+    initialChips += player.stack;
+    assertChips(initialChips);
+    if (!player.id || ids.has(player.id) || !Number.isInteger(player.seat) || player.seat < 0 || player.seat > 8 || seats.has(player.seat) || !player.stack) {
+      throw new Error('Players require distinct IDs/seats and positive stacks');
+    }
+    ids.add(player.id); seats.add(player.seat);
+  }
+  const positions = options.positions ?? firstPositions(options.players, options.button);
+  if (!Number.isInteger(positions.button) || positions.button < 0 || positions.button > 8 || !seats.has(positions.bigBlind)
+    || (positions.smallBlind !== null && !seats.has(positions.smallBlind)) || positions.smallBlind === positions.bigBlind
+    || positions.button === positions.bigBlind
+    || (options.players.length > 2 && positions.smallBlind === positions.button)
+    || (options.players.length === 2 && positions.smallBlind !== positions.button)) throw new Error('Invalid positions');
+  const state: HandState = {
+    id: options.id, rulesVersion: 'holdem-v1', version: 0,
+    smallBlind: options.smallBlind, bigBlind: options.bigBlind, ante: options.ante ?? 0,
+    positions: { ...positions },
+    players: options.players.map((player) => ({ ...player, cards: [], folded: false, streetBet: 0, committed: 0, actedAt: null })),
+    deck: [...options.deck], cursor: 0, board: [], burns: [], street: 'preflop',
+    currentBet: options.bigBlind, lastFullRaise: options.bigBlind, actor: null,
+    initialChips, pots: [], payouts: {}, refunds: {}, showdown: false,
+  };
+  const dealOrder = clockwise(state.players, positions.button);
+  for (let round = 0; round < 2; round++) for (const player of dealOrder) player.cards.push(draw(state));
+  // Reserve live blinds before dead antes when a stack cannot cover both.
+  for (const player of state.players) {
+    if (player.seat === positions.smallBlind) contribute(player, options.smallBlind);
+    if (player.seat === positions.bigBlind) contribute(player, options.bigBlind);
+    contribute(player, state.ante, false);
+  }
+  progress(state, positions.bigBlind);
+  assertHandInvariants(state);
+  return state;
+}
+
+export function applyAction(input: HandState, playerId: string, action: Action): HandState {
+  if (input.street === 'complete' || input.actor !== playerId) throw new Error('Not this player’s turn');
+  const state = structuredClone(input);
+  const player = state.players.find((entry) => entry.id === playerId)!;
+  const legal = legalActions(state, playerId);
+  let target: number | undefined;
+  switch (action.type) {
+    case 'fold': player.folded = true; break;
+    case 'check': if (!legal.check) throw new Error('Cannot check facing a bet'); break;
+    case 'call':
+      if (legal.call === 0) throw new Error('Nothing to call');
+      contribute(player, legal.call);
+      break;
+    case 'all-in':
+      if (!legal.allIn) throw new Error('Betting has not reopened');
+      target = player.streetBet + player.stack;
+      break;
+    case 'raise': target = action.to; break;
+    default: throw new Error('Unknown action');
+  }
+  if (target !== undefined) {
+    assertChips(target);
+    const previousBet = state.currentBet;
+    if (target > previousBet) {
+      if (legal.minRaiseTo === null || target < legal.minRaiseTo || target > legal.maxRaiseTo!) throw new Error('Illegal raise');
+      const increase = target - previousBet;
+      if (increase >= state.lastFullRaise) state.lastFullRaise = increase;
+      state.currentBet = target;
+    } else if (action.type !== 'all-in') throw new Error('Raise must increase the bet');
+    contribute(player, target - player.streetBet);
+  } else if (action.type === 'raise') throw new Error('Raise amount required');
+  player.actedAt = state.currentBet;
+  state.version++;
+  progress(state, player.seat);
+  assertHandInvariants(state);
+  return state;
+}
+
+export function assertHandInvariants(state: HandState): void {
+  let chips = 0;
+  for (const player of state.players) {
+    for (const amount of [player.stack, player.streetBet, player.committed]) assertChips(amount);
+    if (player.streetBet > player.committed) throw new Error('Street contribution exceeds hand contribution');
+    chips += player.stack + player.committed;
+  }
+  if (chips !== state.initialChips) throw new Error('Chip conservation violated');
+  const dealt = [...state.players.flatMap((player) => player.cards), ...state.board, ...state.burns];
+  assertCards(dealt);
+  if (dealt.length !== state.cursor || new Set(state.deck).size !== 52) throw new Error('Deck accounting violated');
+  if (state.street !== 'complete' && !state.players.some((player) => player.id === state.actor && canAct(player))) throw new Error('Invalid actor');
+}
+
+export function playerView(state: HandState, viewerId: string) {
+  return {
+    id: state.id, version: state.version, rulesVersion: state.rulesVersion,
+    street: state.street, board: [...state.board], actor: state.actor,
+    positions: { ...state.positions }, currentBet: state.currentBet,
+    smallBlind: state.smallBlind, bigBlind: state.bigBlind, ante: state.ante,
+    players: state.players.map((player) => ({
+      id: player.id, seat: player.seat, stack: player.stack, folded: player.folded,
+      streetBet: player.streetBet, committed: player.committed,
+      cards: player.id === viewerId || (state.showdown && !player.folded) ? [...player.cards] : [],
+    })),
+    pots: structuredClone(state.street === 'complete' ? state.pots : buildPots(state.players)),
+    payouts: { ...state.payouts }, refunds: { ...state.refunds },
+    legal: legalActions(state, viewerId),
+  };
+}

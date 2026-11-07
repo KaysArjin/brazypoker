@@ -1,0 +1,160 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Server } from 'socket.io';
+import type { ClientEvents, ServerEvents } from '@brazypoker/protocol';
+import { commandFrom, nicknameFrom, RoomError } from './room-input.js';
+import { Room, roomIdPattern } from './room.js';
+
+const port = Number(process.env.PORT ?? 3001);
+const secureCookies = process.env.COOKIE_SECURE === '1';
+const rooms = new Map<string, Room>();
+const roomLimit = 100;
+
+function sameOrigin(request: IncomingMessage): boolean {
+  const { origin, host } = request.headers;
+  if (!origin) return true;
+  return origin === `${secureCookies ? 'https' : 'http'}://${host}`;
+}
+
+function cookieName(room: Room): string {
+  return `poker_${room.id}`;
+}
+
+function tokenFrom(request: IncomingMessage, room: Room): string | undefined {
+  const prefix = `${cookieName(room)}=`;
+  return request.headers.cookie?.split(';').map((cookie) => cookie.trim())
+    .find((cookie) => cookie.startsWith(prefix))?.slice(prefix.length);
+}
+
+function setRoomCookie(response: ServerResponse, room: Room, token: string): void {
+  const secure = secureCookies ? '; Secure' : '';
+  response.setHeader('Set-Cookie', `${cookieName(room)}=${token}; Path=/; HttpOnly; SameSite=Strict${secure}`);
+}
+
+async function readNickname(request: IncomingMessage): Promise<string> {
+  if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') {
+    throw new RoomError('Expected a JSON request.', 415);
+  }
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    length += chunk.length;
+    if (length > 1024) throw new RoomError('Request is too large.', 413);
+    chunks.push(chunk);
+  }
+  let input: unknown;
+  try {
+    input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new RoomError('Invalid JSON.');
+  }
+  return nicknameFrom(input);
+}
+
+async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  response.setHeader('Content-Type', 'application/json');
+  response.setHeader('Cache-Control', 'no-store');
+  if (request.method === 'GET' && request.url === '/health') {
+    response.end(JSON.stringify({ status: 'ok' }));
+    return;
+  }
+
+  const create = request.url === '/api/rooms';
+  const invite = request.url?.match(/^\/api\/rooms\/([0-9a-f]{24})\/join$/)?.[1];
+  if (request.method !== 'POST' || (!create && !invite)) {
+    response.writeHead(404).end(JSON.stringify({ error: 'Not found' }));
+    return;
+  }
+
+  try {
+    if (!sameOrigin(request)) throw new RoomError('This request came from another site.', 403);
+    const nickname = await readNickname(request);
+    if (create) {
+      if (rooms.size >= roomLimit) throw new RoomError('The server has reached its room limit.', 503);
+      const room = new Room(nickname);
+      rooms.set(room.id, room);
+      setRoomCookie(response, room, room.hostToken);
+      response.writeHead(201).end(JSON.stringify({ roomId: room.id }));
+      return;
+    }
+
+    const room = rooms.get(invite!);
+    if (!room) throw new RoomError('Room not found.', 404);
+    setRoomCookie(response, room, room.join(nickname, tokenFrom(request, room)));
+    broadcast(room);
+    response.writeHead(200).end(JSON.stringify({ roomId: room.id }));
+  } catch (error) {
+    if (!(error instanceof RoomError)) console.error(error);
+    const status = error instanceof RoomError ? error.status : 500;
+    const message = error instanceof RoomError ? error.message : 'Unable to process the room request.';
+    response.writeHead(status).end(JSON.stringify({ error: message }));
+  }
+}
+
+const server = createServer((request, response) => void handleRequest(request, response));
+const io = new Server<ClientEvents, ServerEvents, Record<never, never>, { room?: Room; memberId?: string }>(server, {
+  serveClient: false,
+  maxHttpBufferSize: 4096,
+  allowRequest: (request, accept) => accept(null, sameOrigin(request)),
+});
+
+function broadcast(room: Room): void {
+  for (const socketId of io.sockets.adapter.rooms.get(room.id) ?? []) {
+    const socket = io.sockets.sockets.get(socketId);
+    if (!socket?.data.memberId) continue;
+    const view = room.view(socket.data.memberId);
+    if (view) {
+      socket.emit('room:state', view);
+    } else {
+      socket.emit('room:declined');
+      void socket.leave(room.id);
+    }
+  }
+}
+
+io.use((socket, next) => {
+  const roomId: unknown = socket.handshake.auth.roomId;
+  // Unbound sockets can check transport health. They never receive room state.
+  if (roomId === undefined) return next();
+  if (typeof roomId !== 'string' || !roomIdPattern.test(roomId)) return next(new Error('ROOM_NOT_FOUND'));
+  const room = rooms.get(roomId);
+  if (!room) return next(new Error('ROOM_NOT_FOUND'));
+  const memberId = room.authenticate(tokenFrom(socket.request, room));
+  if (!memberId) return next(new Error('JOIN_REQUIRED'));
+  socket.data = { room, memberId };
+  next();
+});
+
+io.on('connection', (socket) => {
+  socket.emit('server:ready', { protocolVersion: 1 });
+  const { room, memberId } = socket.data;
+  if (!room || !memberId) return;
+  const view = room.view(memberId);
+  if (!view) {
+    socket.emit('room:declined');
+    return;
+  }
+  void socket.join(room.id);
+  socket.emit('room:state', view);
+  socket.on('room:command', (input, acknowledge) => {
+    if (typeof acknowledge !== 'function') return;
+    try {
+      room.execute(memberId, commandFrom(input));
+      broadcast(room);
+      acknowledge({ ok: true });
+    } catch (error) {
+      if (!(error instanceof RoomError)) console.error(error);
+      const current = room.view(memberId);
+      if (current) socket.emit('room:state', current);
+      acknowledge({ ok: false, error: error instanceof RoomError ? error.message : 'The action could not be processed.' });
+    }
+  });
+});
+
+server.listen(port, '127.0.0.1', () => {
+  const address = server.address();
+  console.log(`Poker server listening on ${typeof address === 'object' ? address?.port : port}`);
+});
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => io.close(() => process.exit(0)));
+}
