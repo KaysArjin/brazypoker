@@ -8,9 +8,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { io } from 'socket.io-client';
 import { createShuffledDeck } from '../apps/server/dist/shuffle.js';
+import { backupDatabase } from './backup.mjs';
 
 const directory = mkdtempSync(join(tmpdir(), 'brazypoker-smoke-'));
-const databasePath = join(directory, 'rooms.sqlite');
+let databasePath = join(directory, 'rooms.sqlite');
 const publicOrigin = 'https://poker.example.test';
 let server;
 let socket;
@@ -283,11 +284,22 @@ async function verifyMultiplayer(baseUrl) {
   assert.deepEqual((await history(guest, 2)).hands.map(({ number }) => number), [1]);
   assert.deepEqual(await send(restored, command(ended, { type: 'end-session' })), { ok: true });
 
+  const backupPath = join(directory, 'restored.sqlite');
+  const savedBeforeBackup = readSnapshot(roomId);
+  await backupDatabase(databasePath, backupPath);
+  await assert.rejects(() => backupDatabase(databasePath, backupPath));
+  await assert.rejects(() => backupDatabase(databasePath, databasePath));
   await stopServer();
+  databasePath = backupPath;
+  assert.deepEqual(readSnapshot(roomId), savedBeforeBackup);
   baseUrl = `http://127.0.0.1:${await startServer()}`;
   const finalGuest = await connectSeated(baseUrl, roomId, guestCookie);
   assert.equal(views.get(finalGuest).ended, true);
   assert.deepEqual(await history(finalGuest), historyBeforeRestart);
+  for (let index = 0; index < 62; index++) {
+    await history(finalGuest);
+  }
+  assert.deepEqual(await history(finalGuest), { ok: false, error: 'Too many requests. Wait a moment and try again.' });
 }
 
 try {
@@ -334,7 +346,7 @@ try {
     assert.equal(new Set(deck).size, 52);
   }
   await verifyMultiplayer(`http://127.0.0.1:${port}`);
-  console.log('Smoke passed: production pages/assets, private files, secure cookies/origin, room admission, failed-write rollback, restart recovery and hand history.');
+  console.log('Smoke passed: production pages, origin/cookies, private files, failed saves, restart recovery, backup restore and request limits.');
 } finally {
   for (const client of clients) client.disconnect();
   socket?.close();

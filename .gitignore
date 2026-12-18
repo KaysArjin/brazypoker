@@ -7,3 +7,7 @@ coverage/
 *.tsbuildinfo
 *.log
 /apps/server/data/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*

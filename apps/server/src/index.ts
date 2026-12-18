@@ -6,6 +6,7 @@ import { RoomDirectory, RoomSaveError, SqliteRoomStore } from './room-store.js';
 import { roomIdPattern, type Room } from './room.js';
 import { serverConfig } from './config.js';
 import { responseHeaders, webHandler } from './web.js';
+import { RateLimit } from './rate-limit.js';
 
 const config = serverConfig();
 const serveWeb = config.webRoot ? webHandler(config.webRoot) : null;
@@ -14,6 +15,13 @@ const rooms = new RoomDirectory(storage);
 const roomLimit = 100;
 const timers = new Map<string, { deadline: number; handle: NodeJS.Timeout }>();
 let stopping = false;
+const admissions = new RateLimit(60, 60_000);
+const connections = new RateLimit(120, 60_000);
+const messages = new RateLimit(60, 10_000);
+
+function requireMessageBudget(roomId: string, memberId: string): void {
+  if (!messages.allow(roomId + ':' + memberId)) throw new RoomError('Too many requests. Wait a moment and try again.', 429);
+}
 
 function sameOrigin(request: IncomingMessage): boolean {
   const { origin, host } = request.headers;
@@ -76,6 +84,10 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   try {
     if (stopping) throw new RoomError('The server is restarting. Try again.', 503);
     if (!sameOrigin(request)) throw new RoomError('This request came from another site.', 403);
+    if (!admissions.allow(request.socket.remoteAddress ?? 'unknown')) {
+      response.setHeader('Retry-After', '60');
+      throw new RoomError('Too many room requests. Try again in a minute.', 429);
+    }
     const nickname = await readNickname(request);
     if (stopping) throw new RoomError('The server is restarting. Try again.', 503);
     if (create) {
@@ -108,7 +120,8 @@ const server = createServer((request, response) => {
 const io = new Server<ClientEvents, ServerEvents, Record<never, never>, { roomId?: string; memberId?: string }>(server, {
   serveClient: false,
   maxHttpBufferSize: 4096,
-  allowRequest: (request, accept) => accept(null, sameOrigin(request)),
+  allowRequest: (request, accept) => accept(null, sameOrigin(request)
+    && connections.allow(request.socket.remoteAddress ?? 'unknown')),
 });
 
 function broadcast(room: Room): void {
@@ -188,6 +201,7 @@ io.on('connection', (socket) => {
   socket.on('room:history', (before, acknowledge) => {
     if (typeof acknowledge !== 'function') return;
     try {
+      requireMessageBudget(roomId, memberId);
       const room = rooms.get(roomId);
       if (!room) throw new RoomError('Room not found.', 404);
       acknowledge(room.readHistory(memberId, before));
@@ -200,6 +214,7 @@ io.on('connection', (socket) => {
     if (typeof acknowledge !== 'function') return;
     try {
       if (stopping) throw new RoomError('The server is restarting. Try again.', 503);
+      requireMessageBudget(roomId, memberId);
       const now = Date.now();
       advanceExpired(roomId, now);
       const command = commandFrom(input);
