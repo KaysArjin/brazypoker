@@ -1,15 +1,15 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import type { ClientEvents, ServerEvents } from '@brazypoker/protocol';
 import { commandFrom, nicknameFrom, RoomError } from './room-input.js';
 import { RoomDirectory, RoomSaveError, SqliteRoomStore } from './room-store.js';
 import { roomIdPattern, type Room } from './room.js';
+import { serverConfig } from './config.js';
+import { responseHeaders, webHandler } from './web.js';
 
-const port = Number(process.env.PORT ?? 3001);
-const secureCookies = process.env.COOKIE_SECURE === '1';
-const databasePath = process.env.POKER_DB_PATH ?? fileURLToPath(new URL('../data/rooms.sqlite', import.meta.url));
-const storage = new SqliteRoomStore(databasePath);
+const config = serverConfig();
+const serveWeb = config.webRoot ? webHandler(config.webRoot) : null;
+const storage = new SqliteRoomStore(config.databasePath);
 const rooms = new RoomDirectory(storage);
 const roomLimit = 100;
 const timers = new Map<string, { deadline: number; handle: NodeJS.Timeout }>();
@@ -18,7 +18,7 @@ let stopping = false;
 function sameOrigin(request: IncomingMessage): boolean {
   const { origin, host } = request.headers;
   if (!origin) return true;
-  return origin === `${secureCookies ? 'https' : 'http'}://${host}`;
+  return origin === (config.origin ?? `${config.secureCookies ? 'https' : 'http'}://${host}`);
 }
 
 function cookieName(room: Room): string {
@@ -32,7 +32,7 @@ function tokenFrom(request: IncomingMessage, room: Room): string | undefined {
 }
 
 function setRoomCookie(response: ServerResponse, room: Room, token: string): void {
-  const secure = secureCookies ? '; Secure' : '';
+  const secure = config.secureCookies ? '; Secure' : '';
   response.setHeader('Set-Cookie', `${cookieName(room)}=${token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict${secure}`);
 }
 
@@ -59,6 +59,7 @@ async function readNickname(request: IncomingMessage): Promise<string> {
 async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
   response.setHeader('Content-Type', 'application/json');
   response.setHeader('Cache-Control', 'no-store');
+  responseHeaders(response, config.production);
   if (request.method === 'GET' && request.url === '/health') {
     response.end(JSON.stringify({ status: 'ok' }));
     return;
@@ -67,6 +68,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   const create = request.url === '/api/rooms';
   const invite = request.url?.match(/^\/api\/rooms\/([0-9a-f]{24})\/join$/)?.[1];
   if (request.method !== 'POST' || (!create && !invite)) {
+    if (serveWeb && await serveWeb(request, response)) return;
     response.writeHead(404).end(JSON.stringify({ error: 'Not found' }));
     return;
   }
@@ -96,7 +98,13 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   }
 }
 
-const server = createServer((request, response) => void handleRequest(request, response));
+const server = createServer((request, response) => {
+  void handleRequest(request, response).catch((error: unknown) => {
+    console.error(error);
+    if (response.headersSent) response.destroy();
+    else response.writeHead(500).end(JSON.stringify({ error: 'Unable to process the request.' }));
+  });
+});
 const io = new Server<ClientEvents, ServerEvents, Record<never, never>, { roomId?: string; memberId?: string }>(server, {
   serveClient: false,
   maxHttpBufferSize: 4096,
@@ -210,9 +218,9 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.listen(config.port, config.host, () => {
   const address = server.address();
-  console.log(`Poker server listening on ${typeof address === 'object' ? address?.port : port}`);
+  console.log(`Poker server listening on ${typeof address === 'object' ? address?.port : config.port}`);
 });
 
 const clockCheckpoint = setInterval(() => {

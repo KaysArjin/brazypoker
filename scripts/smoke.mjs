@@ -11,6 +11,7 @@ import { createShuffledDeck } from '../apps/server/dist/shuffle.js';
 
 const directory = mkdtempSync(join(tmpdir(), 'brazypoker-smoke-'));
 const databasePath = join(directory, 'rooms.sqlite');
+const publicOrigin = 'https://poker.example.test';
 let server;
 let socket;
 const clients = new Set();
@@ -18,7 +19,8 @@ const views = new WeakMap();
 
 function startServer() {
   const child = spawn(process.execPath, ['apps/server/dist/index.js'], {
-    env: { ...process.env, PORT: '0', POKER_DB_PATH: databasePath, COOKIE_SECURE: '0' },
+    env: { ...process.env, NODE_ENV: 'production', PUBLIC_ORIGIN: publicOrigin, HOST: '127.0.0.1',
+      PORT: '0', POKER_DB_PATH: databasePath, COOKIE_SECURE: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server = child;
@@ -74,7 +76,7 @@ function waitForView(client, matches = () => true) {
 
 function connect(baseUrl, roomId, cookie) {
   const client = io(baseUrl, {
-    auth: { roomId }, extraHeaders: cookie ? { Cookie: cookie } : {},
+    auth: { roomId }, extraHeaders: { Origin: publicOrigin, ...(cookie ? { Cookie: cookie } : {}) },
     forceNew: true, reconnection: false, autoConnect: false, timeout: 5000,
   });
   clients.add(client);
@@ -89,7 +91,7 @@ function connectSeated(baseUrl, roomId, cookie) {
   return state.then(() => client);
 }
 
-async function postRoom(baseUrl, path, nickname, origin = baseUrl) {
+async function postRoom(baseUrl, path, nickname, origin = publicOrigin) {
   return fetch(`${baseUrl}${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
     body: JSON.stringify({ nickname }),
@@ -103,6 +105,7 @@ async function verifyMultiplayer(baseUrl) {
   const { roomId } = await created.json();
   const setCookie = created.headers.get('set-cookie');
   assert.match(setCookie, /; HttpOnly; SameSite=Strict/);
+  assert.match(setCookie, /; Secure/);
   const hostCookie = setCookie.split(';')[0];
   const host = await connectSeated(baseUrl, roomId, hostCookie);
 
@@ -289,6 +292,24 @@ async function verifyMultiplayer(baseUrl) {
 
 try {
   const port = await startServer();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const homepage = await fetch(baseUrl);
+  assert.equal(homepage.status, 200);
+  assert.match(homepage.headers.get('content-type'), /text\/html/);
+  assert.match(homepage.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  const html = await homepage.text();
+  assert.match(html, /Brazy Poker/);
+  const script = html.match(/src="(\/assets\/[^"]+\.js)"/)[1];
+  const javascript = await fetch(baseUrl + script);
+  assert.equal(javascript.status, 200);
+  assert.match(javascript.headers.get('content-type'), /javascript/);
+  assert.match(javascript.headers.get('cache-control'), /immutable/);
+  assert.equal((await fetch(baseUrl + script, { method: 'HEAD' })).status, 200);
+  const deepLink = await fetch(baseUrl + '/room/' + 'a'.repeat(24));
+  assert.equal(await deepLink.text(), html);
+  for (const path of ['/package.json', '/.env', '/src/index.ts', '/data/rooms.sqlite', '/assets/rooms.sqlite', '/assets/missing.js']) {
+    assert.equal((await fetch(baseUrl + path)).status, 404);
+  }
   const health = await fetch(`http://127.0.0.1:${port}/health`);
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { status: 'ok' });
@@ -313,7 +334,7 @@ try {
     assert.equal(new Set(deck).size, 52);
   }
   await verifyMultiplayer(`http://127.0.0.1:${port}`);
-  console.log('Smoke passed: room admission, private cards, failed-write rollback, restart recovery, payout, and persistent hand history.');
+  console.log('Smoke passed: production pages/assets, private files, secure cookies/origin, room admission, failed-write rollback, restart recovery and hand history.');
 } finally {
   for (const client of clients) client.disconnect();
   socket?.close();

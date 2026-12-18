@@ -13,6 +13,7 @@
     "predev": "npm run build -w @brazypoker/engine",
     "dev": "concurrently -k -n engine,web,server \"npm run dev -w @brazypoker/engine\" \"npm run dev -w @brazypoker/web\" \"npm run dev -w @brazypoker/server\"",
     "build": "npm run build -w @brazypoker/engine && npm run build -w @brazypoker/server && npm run build -w @brazypoker/web",
+    "start": "node apps/server/dist/index.js",
     "typecheck": "tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p apps/server/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "pretest": "npm run build -w @brazypoker/engine",
     "test": "vitest run",
