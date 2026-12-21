@@ -14,6 +14,12 @@ const storage = new SqliteRoomStore(config.databasePath);
 const rooms = new RoomDirectory(storage);
 const roomLimit = 100;
 const timers = new Map<string, { deadline: number; handle: NodeJS.Timeout }>();
+// Kept in memory only. After a restart the pause starts again once players reconnect.
+const deals = new Map<string, { handId: string; bountyShown: boolean; at: number; handle: NodeJS.Timeout }>();
+const foldPauseMs = 5000;
+// Leaves time for an all-in board to turn over before players read the result.
+const showdownPauseMs = 8000;
+const bountyPauseMs = 4000;
 let stopping = false;
 const admissions = new RateLimit(60, 60_000);
 const connections = new RateLimit(120, 60_000);
@@ -124,11 +130,16 @@ const io = new Server<ClientEvents, ServerEvents, Record<never, never>, { roomId
     && connections.allow(request.socket.remoteAddress ?? 'unknown')),
 });
 
+function viewFor(room: Room, memberId: string) {
+  const deal = deals.get(room.id);
+  return room.view(memberId, deal ? Math.max(0, deal.at - Date.now()) : null);
+}
+
 function broadcast(room: Room): void {
   for (const socketId of io.sockets.adapter.rooms.get(room.id) ?? []) {
     const socket = io.sockets.sockets.get(socketId);
     if (!socket?.data.memberId) continue;
-    const view = room.view(socket.data.memberId);
+    const view = viewFor(room, socket.data.memberId);
     if (view) {
       socket.emit('room:state', view);
     } else {
@@ -136,6 +147,58 @@ function broadcast(room: Room): void {
       void socket.leave(room.id);
     }
   }
+}
+
+function connectedMembers(roomId: string): Set<string> {
+  const members = new Set<string>();
+  for (const socketId of io.sockets.adapter.rooms.get(roomId) ?? []) {
+    const memberId = io.sockets.sockets.get(socketId)?.data.memberId;
+    if (memberId) members.add(memberId);
+  }
+  return members;
+}
+
+/** Starts, keeps or cancels the pause before the next hand. Returns whether players need a new view. */
+function scheduleDeal(room: Room): boolean {
+  const roomId = room.id;
+  const existing = deals.get(roomId);
+  const connected = connectedMembers(roomId);
+  const hand = room.lastHand;
+  // Two people have to be here. Dealing to an empty table would also keep the server awake.
+  const ready = !stopping && room.autoDealPlayers().filter((id) => connected.has(id)).length >= 2;
+  if (!hand || !ready) {
+    clearTimeout(existing?.handle);
+    return deals.delete(roomId);
+  }
+  const { id: handId, showdown, bountyShown } = hand;
+  const sameHand = existing?.handId === handId;
+  if (sameHand && existing.bountyShown === bountyShown) return false;
+  const now = Date.now();
+  const at = sameHand ? Math.max(existing.at, now + bountyPauseMs) : now + (showdown ? showdownPauseMs : foldPauseMs);
+  clearTimeout(existing?.handle);
+  startDealTimer(roomId, { handId, bountyShown, at });
+  return true;
+}
+
+function startDealTimer(roomId: string, deal: { handId: string; bountyShown: boolean; at: number }): void {
+  const handle = setTimeout(() => {
+    if (deals.get(roomId)?.handle !== handle) return;
+    deals.delete(roomId);
+    try {
+      publish(rooms.change(roomId, (room) => room.autoDeal()).room);
+    } catch (error) {
+      console.error(error);
+      if (error instanceof RoomSaveError) startDealTimer(roomId, { ...deal, at: Date.now() + 1000 });
+    }
+  }, deal.at - Date.now());
+  handle.unref();
+  deals.set(roomId, { ...deal, handle });
+}
+
+function publish(room: Room): void {
+  scheduleDeal(room);
+  broadcast(room);
+  scheduleTurn(room);
 }
 
 function scheduleTurn(room: Room, retryDelay = 0): void {
@@ -168,10 +231,7 @@ function advanceExpired(roomId: string, now: number): void {
   const deadline = rooms.get(roomId)?.turnDeadline;
   if (deadline == null || now < deadline) return;
   const expired = rooms.change(roomId, (room) => room.expireTurn(now));
-  if (expired.changed) {
-    broadcast(expired.room);
-    scheduleTurn(expired.room);
-  }
+  if (expired.changed) publish(expired.room);
 }
 
 io.use((socket, next) => {
@@ -191,13 +251,19 @@ io.on('connection', (socket) => {
   socket.emit('server:ready', { protocolVersion: 5 });
   const { roomId, memberId } = socket.data;
   if (!roomId || !memberId) return;
-  const view = rooms.get(roomId)?.view(memberId);
-  if (!view) {
+  const room = rooms.get(roomId);
+  const view = room && viewFor(room, memberId);
+  if (!room || !view) {
     socket.emit('room:declined');
     return;
   }
   void socket.join(roomId);
-  socket.emit('room:state', view);
+  if (scheduleDeal(room)) broadcast(room);
+  else socket.emit('room:state', view);
+  socket.on('disconnect', () => {
+    const current = rooms.get(roomId);
+    if (current && scheduleDeal(current)) broadcast(current);
+  });
   socket.on('room:history', (before, acknowledge) => {
     if (typeof acknowledge !== 'function') return;
     try {
@@ -219,14 +285,12 @@ io.on('connection', (socket) => {
       advanceExpired(roomId, now);
       const command = commandFrom(input);
       const updated = rooms.change(roomId, (room) => room.execute(memberId, command, now));
-      if (updated.changed) {
-        broadcast(updated.room);
-        scheduleTurn(updated.room);
-      }
+      if (updated.changed) publish(updated.room);
       acknowledge({ ok: true });
     } catch (error) {
       if (!(error instanceof RoomError) || error instanceof RoomSaveError) console.error(error);
-      const current = rooms.get(roomId)?.view(memberId);
+      const room = rooms.get(roomId);
+      const current = room && viewFor(room, memberId);
       if (current) socket.emit('room:state', current);
       acknowledge({ ok: false, error: error instanceof RoomError ? error.message : 'The action could not be processed.' });
     }
@@ -253,7 +317,8 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     if (stopping) return;
     stopping = true;
     clearInterval(clockCheckpoint);
-    for (const timer of timers.values()) clearTimeout(timer.handle);
+    for (const timer of [...timers.values(), ...deals.values()]) clearTimeout(timer.handle);
+    deals.clear();
     try {
       rooms.checkpointClocks(Date.now());
     } catch (error) {

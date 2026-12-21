@@ -9,7 +9,7 @@ import { maxChipAmount, RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
 const maxBuyInMultiple = 10;
-const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0, sevenDeuceBounty: 0 };
+const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0, sevenDeuceBounty: 0, autoDeal: true };
 const seatLimit = 9;
 const memberLimit = 64;
 const rememberedCommands = 256;
@@ -220,7 +220,26 @@ export class Room {
     throw new RoomError('There are no open seats.', 409);
   }
 
-  view(memberId: string): RoomView | null {
+  /** Players the next automatic hand would include. Empty when the table should wait for the host. */
+  autoDealPlayers(): string[] {
+    if (!this.#settings.autoDeal || this.#hand?.street !== 'complete') return [];
+    // Stop when every action in the last hand was a timeout, so an unattended table does not play itself.
+    const actions = this.#history.completed.at(-1)?.actions ?? [];
+    if (actions.length > 0 && actions.every(({ timedOut }) => timedOut)) return [];
+    return this.#planDeal()?.players.map(({ id }) => id) ?? [];
+  }
+
+  autoDeal(now = Date.now()): void {
+    if (this.autoDealPlayers().length === 0) return;
+    this.#deal(now);
+    this.#version++;
+  }
+
+  get lastHand(): { id: string; showdown: boolean; bountyShown: boolean } | null {
+    return this.#hand && { id: this.#hand.id, showdown: this.#hand.showdown, bountyShown: this.#bounty.result !== null };
+  }
+
+  view(memberId: string, nextDealMs: number | null = null): RoomView | null {
     const member = this.#members.get(memberId);
     if (!member) return null;
     if (!member.admitted) return { status: this.#ended ? 'closed' : 'pending' };
@@ -252,7 +271,7 @@ export class Room {
       buyInRequests: isHost ? members.flatMap((entry) => entry.buyInRequest === null
         ? [] : [{ ...request(entry), amount: entry.buyInRequest }]) : [],
       ledger: { balances: this.#balances(active), entries: [...this.#ledger] },
-      seatLimit, canDeal: isHost && this.#planDeal() !== null,
+      seatLimit, canDeal: isHost && this.#planDeal() !== null, nextDealMs,
       canTakeSeat: !this.#ended && member.seat === null && this.#hasUnreservedSeat(),
       settings: { ...this.#settings }, buyInRange: this.#buyInRange(), denominationLocked: this.#denominationLocked(), handNumber: this.#handNumber,
       ended: this.#ended,
@@ -446,7 +465,7 @@ export class Room {
     const { min, max } = this.#buyInRange();
     if (amount < min) throw new RoomError('The buy-in must cover the big blind and ante.');
     if (amount > max) throw new RoomError(`The buy-in cannot exceed ${maxBuyInMultiple} times the default.`);
-    if (member === this.#host && !this.#activeHand()) this.#fund(member, amount);
+    if (member === this.#host) this.#fund(member, amount);
     else member.buyInRequest = amount;
   }
 
@@ -454,7 +473,7 @@ export class Room {
     const member = this.#members.get(playerId);
     if (!member || member.buyInRequest === null) throw new RoomError('That buy-in is no longer pending.', 409);
     if (approved) {
-      if (this.#activeHand()) throw new RoomError('Approve buy-ins between hands.', 409);
+      // Safe during a hand: only a seat without chips can ask, so its owner was not dealt in.
       this.#fund(member, member.buyInRequest);
     } else {
       member.buyInRequest = null;

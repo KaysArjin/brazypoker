@@ -38,7 +38,7 @@ export function Invite() {
   );
 }
 
-export function HostRequests({ view, precision, disabled, betweenHands, send }: RoomControlsProps) {
+export function HostRequests({ view, precision, disabled, send }: RoomControlsProps) {
   return (
     <>
       {view.joinRequests.map((request) => (
@@ -54,17 +54,16 @@ export function HostRequests({ view, precision, disabled, betweenHands, send }: 
         <div className="approval" key={request.id} role="group" aria-label={`Buy-in request from ${request.nickname}`}>
           <p><strong>{request.nickname}</strong> requested a buy-in of {chips(request.amount, precision)}.</p>
           <div className="button-row">
-            <button disabled={disabled || !betweenHands} onClick={() => send({ type: 'approve-buy-in', playerId: request.id })}>Approve buy-in</button>
+            <button disabled={disabled} onClick={() => send({ type: 'approve-buy-in', playerId: request.id })}>Approve buy-in</button>
             <button disabled={disabled} className="secondary" onClick={() => send({ type: 'decline-buy-in', playerId: request.id })}>Decline</button>
           </div>
         </div>
       ))}
-      {!betweenHands && view.buyInRequests.length > 0 && <p className="muted">Buy-ins can be approved after the hand.</p>}
     </>
   );
 }
 
-function BuyInForm({ view, precision, disabled, betweenHands, send }: RoomControlsProps) {
+function BuyInForm({ view, precision, disabled, send }: RoomControlsProps) {
   const { min, max } = view.buyInRange;
   const [draft, setDraft] = useState<string | null>(null);
   const hintId = useId();
@@ -75,7 +74,7 @@ function BuyInForm({ view, precision, disabled, betweenHands, send }: RoomContro
   const valid = amount >= min && amount <= max;
 
   const hasBoughtIn = view.ledger.balances.some((balance) => balance.playerId === view.viewerId);
-  const label = view.isHost && betweenHands
+  const label = view.isHost
     ? (hasBoughtIn ? 'Rebuy' : 'Buy in')
     : (hasBoughtIn ? 'Request rebuy' : 'Request buy-in');
   return (
@@ -140,7 +139,9 @@ export function SessionOptions({ view, disabled, betweenHands, send }: RoomContr
           if (window.confirm('End this session and cash out all stacks?')) send({ type: 'end-session' });
         }}>End session</button>
       </div>
-      {!betweenHands && <p className="muted">You can end the session after this hand.</p>}
+      {!betweenHands && <p className="muted">{view.settings.autoDeal
+        ? 'To end the session, turn off automatic dealing below, then finish this hand.'
+        : 'You can end the session after this hand.'}</p>}
     </section>
   );
 }

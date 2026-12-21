@@ -347,6 +347,44 @@ describe('room seats and ledger', () => {
     expect(view(room, sideWinner).players.find(({ id }) => id === sideWinner)).toMatchObject({ seat: 3, stack: 0 });
   });
 
+  it('deals automatically only after a finished hand with players who are playing', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1000);
+    const { room, host, players } = table(2);
+    const guest = players[1]!;
+    const settings = { ...view(room, host).settings, turnSeconds: 5 };
+    expect(settings.autoDeal).toBe(true);
+    send(room, host, { type: 'update-settings', settings });
+    expect(room.autoDealPlayers()).toEqual([]);
+    send(room, host, { type: 'deal' });
+    expect(room.autoDealPlayers()).toEqual([]);
+    const { version } = view(room, host);
+    room.autoDeal();
+    expect(view(room, host).version).toBe(version);
+
+    act(room, host, { type: 'fold' });
+    expect(room.autoDealPlayers().sort()).toEqual([host, guest].sort());
+    for (const [stop, start] of [
+      [{ type: 'pause' }, { type: 'resume' }],
+      [{ type: 'sit-out', sitOut: true }, { type: 'sit-out', sitOut: false }],
+      [{ type: 'update-settings', settings: { ...settings, autoDeal: false } }, { type: 'update-settings', settings }],
+    ] as [RoomOperation, RoomOperation][]) {
+      send(room, host, stop);
+      expect(room.autoDealPlayers()).toEqual([]);
+      send(room, host, start);
+      expect(room.autoDealPlayers()).toHaveLength(2);
+    }
+    room.autoDeal();
+    expect(view(room, host)).toMatchObject({ handNumber: 2, hand: { street: 'preflop' } });
+
+    // Nobody acted in this hand, so the table waits for the host.
+    vi.setSystemTime(6000);
+    expect(room.expireTurn()).toBe(true);
+    expect(view(room, host).hand?.street).toBe('complete');
+    expect(room.autoDealPlayers()).toEqual([]);
+    send(room, host, { type: 'deal' });
+  });
+
   it('admits late players without changing the live hand and deals them in at the big blind', () => {
     const { room, host, players } = table(3);
     const [, resting] = players as [string, string];
@@ -359,11 +397,13 @@ describe('room seats and ledger', () => {
     send(room, resting, { type: 'sit-out', sitOut: true });
     expect(view(room, host).hand).toEqual(firstHand);
     expect(view(room, newcomer).hand?.players.every(({ cards }) => cards.length === 0)).toBe(true);
-    expect(() => send(room, host, { type: 'approve-buy-in', playerId: newcomer })).toThrow('between hands');
-    expect(view(room, host).ledger.entries).toHaveLength(3);
-    foldToWinner(room, host);
-
+    // Funding a seat that was not dealt in leaves the live hand alone.
     send(room, host, { type: 'approve-buy-in', playerId: newcomer });
+    expect(view(room, host).hand).toEqual(firstHand);
+    expect(view(room, host).players.find(({ id }) => id === newcomer)).toMatchObject({ stack: 1000, status: 'waiting-for-blind' });
+    foldToWinner(room, host);
+    expect(view(room, host).players.reduce((total, { stack }) => total + stack, 0)).toBe(4000);
+
     send(room, host, { type: 'approve-buy-in', playerId: secondNewcomer });
     send(room, resting, { type: 'sit-out', sitOut: false });
     send(room, host, { type: 'deal' });

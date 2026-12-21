@@ -338,6 +338,7 @@ main { display: grid; align-items: center; min-width: 0; }
 .dock-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .75rem; min-height: 2.75rem; padding-inline: .35rem; }
 .dock-row p { flex: 1 1 7rem; min-width: 0; overflow-wrap: anywhere; }
 .dock-row .button-row { justify-content: flex-end; }
+.next-hand { font-variant-numeric: tabular-nums; }
 .buy-in { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
 .buy-in input { width: 7.5rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .buy-in .error { flex-basis: 100%; text-align: end; }

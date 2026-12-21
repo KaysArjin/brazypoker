@@ -26,6 +26,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
   const [draft, setDraft] = useState(() => amountFields(settings));
   const [timerEnabled, setTimerEnabled] = useState(settings.turnSeconds > 0);
   const [turnSeconds, setTurnSeconds] = useState(String(settings.turnSeconds || 30));
+  const [autoDeal, setAutoDeal] = useState(settings.autoDeal);
   const [bountyEnabled, setBountyEnabled] = useState(settings.sevenDeuceBounty > 0);
   const [error, setError] = useState('');
 
@@ -57,7 +58,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
         type: 'update-settings', settings: {
           precision, smallBlind: parseAmount(draft.smallBlind, precision), bigBlind: parseAmount(draft.bigBlind, precision),
           ante: parseAmount(draft.ante, precision), buyIn: parseAmount(draft.buyIn, precision),
-          sevenDeuceBounty: bountyEnabled ? parseAmount(bounty, precision) : 0,
+          autoDeal, sevenDeuceBounty: bountyEnabled ? parseAmount(bounty, precision) : 0,
           turnSeconds: timerEnabled ? Number(turnSeconds) : 0,
         },
       });
@@ -83,6 +84,10 @@ export function SettingsForm({ settings, locked, disabled, send }: {
           </div>
         ))}
       </div>
+      <label className="check-label">
+        <input type="checkbox" name="auto-deal" checked={autoDeal} disabled={disabled} onChange={(event) => setAutoDeal(event.target.checked)} />
+        Deal the next hand automatically
+      </label>
       <label className="check-label">
         <input type="checkbox" name="turn-timer" checked={timerEnabled} disabled={disabled} onChange={(event) => setTimerEnabled(event.target.checked)} />
         Turn timer

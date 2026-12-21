@@ -57,7 +57,7 @@ function readSnapshot(roomId) {
   }
 }
 
-function waitForView(client, matches = () => true) {
+function waitForView(client, matches = () => true, timeout = 5000) {
   const current = views.get(client);
   if (current && matches(current)) return Promise.resolve(current);
   return new Promise((resolve, reject) => {
@@ -70,7 +70,7 @@ function waitForView(client, matches = () => true) {
     const timer = setTimeout(() => {
       client.off('room:state', received);
       reject(new Error('Timed out waiting for room state'));
-    }, 5000);
+    }, timeout);
     client.on('room:state', received);
   });
 }
@@ -277,12 +277,23 @@ async function verifyMultiplayer(baseUrl) {
   assert.deepEqual(await send(guest, act(second, { type: 'fold' })), { ok: true });
   const ended = await waitForView(restored, (view) => view.handNumber === 2 && view.hand.street === 'complete');
   assert.deepEqual(cardsOf(ended, false), []);
+  // The pause stops while a player is away and starts again when they return.
+  assert.ok(ended.nextDealMs > 4000 && ended.nextDealMs <= 5000);
+  guest.disconnect();
+  await waitForView(restored, (view) => view.nextDealMs === null);
+  guest = await connectSeated(baseUrl, roomId, guestCookie);
+  await waitForView(restored, (view) => view.nextDealMs > 4000);
+  const third = await waitForView(restored, (view) => view.handNumber === 3, 7000);
+  assert.equal(third.nextDealMs, null);
+  assert.equal(third.hand.actor, third.viewerId);
+  assert.deepEqual(await send(restored, act(third, { type: 'fold' })), { ok: true });
+  const finished = await waitForView(restored, (view) => view.handNumber === 3 && view.hand.street === 'complete');
   const historyBeforeRestart = await history(guest);
-  assert.deepEqual(historyBeforeRestart.hands.map(({ number }) => number), [2, 1]);
-  assert.deepEqual(historyBeforeRestart.hands[0].players.map(({ cards }) => cards.length), [0, 2]);
+  assert.deepEqual(historyBeforeRestart.hands.map(({ number }) => number), [3, 2, 1]);
+  assert.deepEqual(historyBeforeRestart.hands[1].players.map(({ cards }) => cards.length), [0, 2]);
   assert.equal((await history(guest, -1)).ok, false);
   assert.deepEqual((await history(guest, 2)).hands.map(({ number }) => number), [1]);
-  assert.deepEqual(await send(restored, command(ended, { type: 'end-session' })), { ok: true });
+  assert.deepEqual(await send(restored, command(finished, { type: 'end-session' })), { ok: true });
 
   const backupPath = join(directory, 'restored.sqlite');
   const savedBeforeBackup = readSnapshot(roomId);

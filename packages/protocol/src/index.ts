@@ -20,6 +20,8 @@ export interface TableSettings {
   turnSeconds: number;
   /** Chips each player pays when someone wins with 7-2. Zero turns the bounty off. */
   sevenDeuceBounty: number;
+  /** Deal the next hand after a short pause. The host always deals the first one. */
+  autoDeal: boolean;
 }
 
 export interface LedgerEntry {
@@ -83,6 +85,8 @@ export type RoomView =
       ledger: { balances: LedgerBalance[]; entries: LedgerEntry[] };
       seatLimit: number;
       canDeal: boolean;
+      /** Time until the next hand is dealt automatically, or null when nothing is scheduled. */
+      nextDealMs: number | null;
       canTakeSeat: boolean;
       settings: TableSettings;
       buyInRange: { min: number; max: number };

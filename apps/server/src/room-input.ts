@@ -67,11 +67,13 @@ function settingsFrom(input: unknown): TableSettings {
     || (turnSeconds !== 0 && (turnSeconds < 5 || turnSeconds > 180))) {
     throw new RoomError('Turn time must be off or between 5 and 180 seconds.');
   }
-  // A page loaded before the bounty existed omits it.
+  // A page loaded before these settings existed omits them.
   const sevenDeuceBounty = settings.sevenDeuceBounty === undefined ? 0 : chipAmount(settings.sevenDeuceBounty, '7-2 bounty', 0);
+  const { autoDeal = true } = settings;
+  if (typeof autoDeal !== 'boolean') throw new RoomError('Invalid dealing preference.');
   if (smallBlind > bigBlind) throw new RoomError('The small blind cannot exceed the big blind.');
   if (buyIn < bigBlind + ante) throw new RoomError('The buy-in must cover the big blind and ante.');
-  return { smallBlind, bigBlind, ante, buyIn, precision, turnSeconds, sevenDeuceBounty };
+  return { smallBlind, bigBlind, ante, buyIn, precision, turnSeconds, sevenDeuceBounty, autoDeal };
 }
 
 export function commandFrom(input: unknown): RoomCommand {
