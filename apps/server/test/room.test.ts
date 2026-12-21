@@ -75,6 +75,35 @@ describe('room seats and ledger', () => {
     expect(view(room, host).ledger.entries.map(({ amount }) => amount)).toEqual([1000, 2000]);
   });
 
+  it('funds custom buy-in and rebuy amounts and rejects invalid ones', () => {
+    const { room, token } = Room.create('Host');
+    const host = room.authenticate(token)!;
+    const guest = guestSeat(room, host, 'Guest');
+    for (const amount of [0, -50, 10.5, '500', null, 1_000_000_001]) {
+      expect(() => commandFrom({ type: 'request-buy-in', requestId: 'bad', expectedVersion: 0, amount })).toThrow('Buy-in');
+    }
+    expect(commandFrom({ type: 'request-buy-in', requestId: 'ok', expectedVersion: 0, amount: 750 })).toMatchObject({ amount: 750 });
+    expect(() => send(room, guest, { type: 'request-buy-in', amount: 9 })).toThrow('must cover');
+
+    send(room, guest, { type: 'request-buy-in', amount: 750 });
+    expect(view(room, host).buyInRequests).toEqual([{ id: guest, nickname: 'Guest', amount: 750 }]);
+    send(room, host, { type: 'approve-buy-in', playerId: guest });
+    send(room, host, { type: 'request-buy-in', amount: 2500 });
+    expect(view(room, host).players.map(({ stack }) => stack)).toEqual([2500, 750]);
+    expect(() => send(room, guest, { type: 'request-buy-in', amount: 500 })).toThrow('already have chips');
+
+    shuffle.mockReturnValue(riggedDeck('Ks As Kh Ah 2c 3d 7c 8s 2d 9h 3c 4s'));
+    send(room, host, { type: 'deal' });
+    act(room, host, { type: 'all-in' });
+    act(room, host, { type: 'call' });
+    expect(view(room, host).players.map(({ stack }) => stack)).toEqual([3250, 0]);
+    send(room, guest, { type: 'request-buy-in', amount: 4000 });
+    send(room, host, { type: 'approve-buy-in', playerId: guest });
+    expect(view(room, host).ledger.entries.at(-1)).toMatchObject({ type: 'rebuy', playerId: guest, amount: 4000 });
+    const { balances } = view(room, host).ledger;
+    expect(balances.reduce((total, row) => total + row.profitLoss!, 0)).toBe(0);
+  });
+
   it('applies edited stakes on the next deal and rejects invalid wire amounts', () => {
     const { room, host } = table(2);
     send(room, host, { type: 'deal' });

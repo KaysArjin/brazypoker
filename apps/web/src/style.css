@@ -338,6 +338,10 @@ main { display: grid; align-items: center; min-width: 0; }
 .dock-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .75rem; min-height: 2.75rem; padding-inline: .35rem; }
 .dock-row p { flex: 1 1 7rem; min-width: 0; overflow-wrap: anywhere; }
 .dock-row .button-row { justify-content: flex-end; }
+.buy-in { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.buy-in input { width: 7.5rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.buy-in .error { flex-basis: 100%; text-align: end; }
+.buy-in .error:empty { display: none; }
 .in-hand .dock-row { text-align: center; color: var(--muted); }
 .betting { display: grid; gap: .45rem; width: 100%; max-width: 36rem; margin-inline: auto; }
 .bet-heading { display: flex; align-items: center; gap: .6rem; min-height: 1.25rem; padding-inline: .15rem; font-size: .875rem; }
@@ -448,6 +452,14 @@ summary { min-height: 2.75rem; display: list-item; align-content: center; cursor
 .entry-cards .card:first-child { rotate: -7deg; }
 .entry-cards .card:last-child { rotate: 7deg; margin: .3rem 0 0 -1.2rem; }
 
+/* The amount field and its button say enough on a phone, and one row keeps the player's cards in view. */
+@media (max-width: 43.99rem) {
+  .dock-row:has(.buy-in) p { display: none; }
+  .dock-row:has(.buy-in) .button-row, .buy-in { flex: 1 1 auto; }
+  .buy-in input { flex: 1 1 5rem; width: 5rem; }
+  .seat:not(.own) .seat-stack.snug { font-size: .8125rem; letter-spacing: -.03em; }
+}
+
 /* Short portrait phones: smaller community cards keep a full table on screen. */
 @media (max-width: 43.99rem) and (max-height: 44rem) {
   .table { --card: clamp(2.5rem, 12.5vw, 3.2rem); gap: .35rem .3rem; padding-block: .6rem .25rem; }
@@ -455,12 +467,16 @@ summary { min-height: 2.75rem; display: list-item; align-content: center; cursor
   .top, .top-left, .top-right { margin-bottom: 1rem; }
 }
 
+@media (max-width: 24rem) {
+  .wager.won::before { display: none; }
+}
+
 @media (max-width: 22rem) {
   .seat.own { max-width: 11.5rem; }
-  .wager.won::before { display: none; }
   .seat { padding-inline: .4rem; }
   .seat-stack { font-size: .8125rem; }
   .seat-stack.long { font-size: .625rem; }
+  .seat:not(.own) .seat-stack.snug { font-size: .75rem; }
   .seat .cards { --card: 1.2rem; }
   .bet-size > button { font-size: .8125rem; }
 }
@@ -527,6 +543,8 @@ summary { min-height: 2.75rem; display: list-item; align-content: center; cursor
   .seat.own { padding: .3rem .7rem .3rem .3rem; font-size: .875rem; }
   .top, .top-left, .top-right { margin-bottom: .9rem; }
   .board { gap: .1rem; }
+  .board-note { line-height: 1.2; }
+  .outcome div, .board-note li { display: inline-block; margin-inline: .4rem; }
   .pot { font-size: 1.1rem; line-height: 1.1; }
   .board-street { line-height: 1.2; }
   .dock { padding-block: .35rem; }

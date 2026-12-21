@@ -71,7 +71,7 @@ function settingsFrom(input: unknown): TableSettings {
 }
 
 export function commandFrom(input: unknown): RoomCommand {
-  const { type, requestId, expectedVersion, guestId, playerId, handId, action, sitOut, settings } = fields(input);
+  const { type, requestId, expectedVersion, guestId, playerId, handId, action, sitOut, settings, amount } = fields(input);
   if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
     throw new RoomError('Invalid table version.');
   }
@@ -88,8 +88,9 @@ export function commandFrom(input: unknown): RoomCommand {
       return { ...metadata, type, sitOut };
     case 'update-settings':
       return { ...metadata, type, settings: settingsFrom(settings) };
-    case 'take-seat':
     case 'request-buy-in':
+      return amount === undefined ? { ...metadata, type } : { ...metadata, type, amount: chipAmount(amount, 'Buy-in') };
+    case 'take-seat':
     case 'cash-out':
     case 'pause':
     case 'resume':

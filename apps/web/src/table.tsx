@@ -76,7 +76,7 @@ function Seat({ player, view, precision, slot, reveal }: { player: Player; view:
       </div>}
       <div className="seat-name"><strong title={player.nickname}>{player.nickname}</strong>{acting && !own && <Clock view={view} />}</div>
       {status && chipsShown === 0 ? <div className="seat-status">{status}</div>
-        : <div className={`seat-stack${stack.length > 9 ? ' full-row' : stack.length > 6 ? ' long' : ''}`}>{stack}</div>}
+        : <div className={`seat-stack${stack.length > 9 ? ' full-row' : stack.length > 6 ? ' long' : stack.length > 5 ? ' snug' : ''}`}>{stack}</div>}
       <div className="seat-cards">
         {showCards && (
           <div className="cards" role="group" aria-label={current.cards.length ? 'Hole cards' : 'Hidden hole cards'}>

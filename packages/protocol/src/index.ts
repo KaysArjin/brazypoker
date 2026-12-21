@@ -94,7 +94,9 @@ export type RoomView =
 export type RoomOperation =
   | { type: 'approve' | 'decline'; guestId: string }
   | { type: 'approve-buy-in' | 'decline-buy-in'; playerId: string }
-  | { type: 'take-seat' | 'request-buy-in' | 'cash-out' }
+  | { type: 'take-seat' | 'cash-out' }
+  /** Omitting the amount requests the table's default buy-in. */
+  | { type: 'request-buy-in'; amount?: number }
   | { type: 'sit-out'; sitOut: boolean }
   | { type: 'update-settings'; settings: TableSettings }
   | { type: 'pause' | 'resume' | 'end-session' }

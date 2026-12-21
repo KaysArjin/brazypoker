@@ -320,7 +320,7 @@ export class Room {
         member.seat = this.#openSeat();
         break;
       case 'request-buy-in':
-        this.#requestBuyIn(member);
+        this.#requestBuyIn(member, command.amount ?? this.#settings.buyIn);
         break;
       case 'sit-out':
         this.#setSitOut(member, command.sitOut);
@@ -412,12 +412,13 @@ export class Room {
     }
   }
 
-  #requestBuyIn(member: Member): void {
+  #requestBuyIn(member: Member, amount: number): void {
     this.#requireSeat(member);
     if (member.stack > 0) throw new RoomError('You already have chips at the table.', 409);
     if (member.buyInRequest !== null) throw new RoomError('Your buy-in is already pending.', 409);
-    if (member === this.#host && !this.#activeHand()) this.#fund(member, this.#settings.buyIn);
-    else member.buyInRequest = this.#settings.buyIn;
+    if (amount < this.#settings.bigBlind + this.#settings.ante) throw new RoomError('The buy-in must cover the big blind and ante.');
+    if (member === this.#host && !this.#activeHand()) this.#fund(member, amount);
+    else member.buyInRequest = amount;
   }
 
   #resolveBuyIn(playerId: string, approved: boolean): void {

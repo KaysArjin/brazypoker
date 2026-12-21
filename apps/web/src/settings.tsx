@@ -3,7 +3,7 @@ import { formatAmount, parseAmount } from '@brazypoker/engine';
 import type { RoomOperation, TableSettings } from '@brazypoker/protocol';
 
 const amounts = [
-  ['smallBlind', 'Small blind'], ['bigBlind', 'Big blind'], ['ante', 'Ante per player'], ['buyIn', 'Buy-in and rebuy'],
+  ['smallBlind', 'Small blind'], ['bigBlind', 'Big blind'], ['ante', 'Ante per player'], ['buyIn', 'Default buy-in'],
 ] as const;
 
 function amountFields(settings: TableSettings) {
@@ -82,7 +82,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
         <input id="turn-seconds" name="turn-seconds" type="number" inputMode="numeric" autoComplete="off" min={5} max={180} step={1} value={turnSeconds} required
           disabled={disabled} onChange={(event) => setTurnSeconds(event.target.value)} />
       </div>}
-      <p className="muted">Blinds, antes, and the turn timer apply on the next deal. Pending buy-ins keep their requested amount.</p>
+      <p className="muted">Blinds, antes, and the turn timer apply on the next deal. Players can change the default buy-in when they request chips. Pending buy-ins keep their requested amount.</p>
       <button disabled={disabled}>Save settings</button>
       {error && <p className="error" role="alert">{error}</p>}
     </form>

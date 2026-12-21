@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { formatAmount, parseAmount } from '@brazypoker/engine';
 import type { RoomOperation } from '@brazypoker/protocol';
 import { chips } from './chips';
 import type { SeatedView } from './table';
@@ -63,21 +64,50 @@ export function HostRequests({ view, precision, disabled, betweenHands, send }: 
   );
 }
 
+function BuyInForm({ view, precision, disabled, betweenHands, send }: RoomControlsProps) {
+  const { buyIn, bigBlind, ante } = view.settings;
+  const [draft, setDraft] = useState<string | null>(null);
+  const hintId = useId();
+  // Follow the table default until the player types an amount of their own.
+  const value = draft ?? formatAmount(buyIn, precision);
+  const min = bigBlind + ante;
+  const max = 1_000_000_000;
+  let amount = 0;
+  try { amount = parseAmount(value.trim(), precision); } catch { /* Disable the button for incomplete amounts. */ }
+  const valid = amount >= min && amount <= max;
+
+  const hasBoughtIn = view.ledger.balances.some((balance) => balance.playerId === view.viewerId);
+  const label = view.isHost && betweenHands
+    ? (hasBoughtIn ? 'Rebuy' : 'Buy in')
+    : (hasBoughtIn ? 'Request rebuy' : 'Request buy-in');
+  return (
+    <form className="buy-in" onSubmit={(event) => {
+      event.preventDefault();
+      if (valid && !disabled) send({ type: 'request-buy-in', amount });
+    }}>
+      <input name="buy-in-amount" aria-label="Buy-in amount" value={value} autoComplete="off" inputMode={precision === 0 ? 'numeric' : 'decimal'} maxLength={14}
+        aria-invalid={!valid} aria-describedby={hintId} disabled={disabled}
+        onFocus={(event) => event.currentTarget.select()} onChange={(event) => setDraft(event.target.value)} />
+      <button disabled={disabled || !valid}>{label}</button>
+      <span id={hintId} className="error" role="status">{!valid && (amount > max
+        ? `Maximum ${chips(max, precision)}`
+        : amount > 0 ? `Minimum ${chips(min, precision)}`
+        : precision === 0 ? 'Enter whole chips' : 'Enter an amount such as 25.50')}</span>
+    </form>
+  );
+}
+
 /** Seat actions that unblock play. Sitting out, cashing out and pausing live in the options panel. */
-export function SeatPrompt({ view, precision, disabled, betweenHands, send }: RoomControlsProps) {
+export function SeatPrompt(props: RoomControlsProps) {
+  const { view, precision, disabled, send } = props;
   const own = view.players.find((player) => player.id === view.viewerId);
   if (!own) return <button disabled={disabled || !view.canTakeSeat} onClick={() => send({ type: 'take-seat' })}>Take a seat</button>;
   if (own.status === 'sitting-out') {
     return <button className="secondary" disabled={disabled} onClick={() => send({ type: 'sit-out', sitOut: false })}>Return to play</button>;
   }
   if (own.status !== 'needs-chips' || own.buyInRequested) return null;
-
-  const hasBoughtIn = view.ledger.balances.some((balance) => balance.playerId === view.viewerId);
-  const immediate = view.isHost && betweenHands;
-  const label = immediate
-    ? (hasBoughtIn ? 'Rebuy' : 'Buy in')
-    : (hasBoughtIn ? 'Request rebuy' : 'Request buy-in');
-  return <button onClick={() => send({ type: 'request-buy-in' })} disabled={disabled}>{label} · {chips(view.settings.buyIn, precision)}</button>;
+  // Remount when the display denomination changes so typed text is never reread in other units.
+  return <BuyInForm key={precision} {...props} />;
 }
 
 export function SeatOptions({ view, disabled, betweenHands, send }: RoomControlsProps) {
