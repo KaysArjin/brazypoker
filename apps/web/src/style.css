@@ -269,6 +269,31 @@ main { display: grid; align-items: center; min-width: 0; }
 .card svg { width: 46%; fill: currentColor; }
 .card-face { color: #1b2622; background: #f7f3e9; }
 .card-face.red { color: #b3262d; }
+/* A reveal turns the card over once, starting from its back. */
+.reveal { position: relative; transform-style: preserve-3d; animation: turn-over 480ms cubic-bezier(.3, .1, .2, 1) backwards; }
+.reveal.dealt { animation-name: deal-and-turn; }
+.card-cover {
+  position: absolute;
+  inset: 0;
+  border: 2px solid #f0ece3;
+  border-radius: inherit;
+  background: #8d3437;
+  transform: rotateY(180deg) translateZ(1px);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+@keyframes turn-over {
+  from { transform: perspective(40rem) rotateY(180deg); }
+  to { transform: perspective(40rem) rotateY(0); }
+}
+/* Animating opacity would flatten the 3D turn and show the face through the back. */
+@keyframes deal-and-turn {
+  from { visibility: hidden; transform: perspective(40rem) translateY(-2.5rem) scale(.75) rotateY(180deg); }
+  35% { visibility: visible; transform: perspective(40rem) translateY(0) scale(1) rotateY(180deg); }
+  to { visibility: visible; transform: perspective(40rem) translateY(0) scale(1) rotateY(0); }
+}
+.board-slot { display: grid; }
+.board-slot > * { grid-area: 1 / 1; }
 .card-empty { border: 1px dashed #7fa093; }
 .card-back { background: #8d3437; border: 2px solid #f0ece3; }
 .seat .cards { --card: 1.35rem; gap: .12rem; }

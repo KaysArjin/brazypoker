@@ -8,6 +8,7 @@ import { HandHistory } from './hand-history';
 import { Icon, type IconName } from './icons';
 import { Ledger } from './ledger';
 import { Panel } from './panel';
+import { useReveal } from './reveal';
 import { useRoom } from './room-connection';
 import { SettingsForm } from './settings';
 import { playerName, Table, type SeatedView } from './table';
@@ -38,6 +39,8 @@ export function PokerRoom({ roomId }: { roomId: string }) {
   const admitted = view?.status === 'admitted' ? view : null;
   const ended = admitted?.ended ?? false;
   const yourTurn = admitted?.hand != null && admitted.hand.actor === admitted.viewerId;
+
+  const reveal = useReveal(admitted ? admitted.hand : undefined);
 
   useEffect(() => { if (ended) setPanel('ledger'); }, [ended]);
   useEffect(() => {
@@ -119,18 +122,18 @@ export function PokerRoom({ roomId }: { roomId: string }) {
       </div>
 
       <main>
-        <Table view={view} precision={precision} empty={hosting ? <Invite /> : <p className="muted">Waiting for players</p>} />
+        <Table view={view} precision={precision} reveal={reveal} empty={hosting ? <Invite /> : <p className="muted">Waiting for players</p>} />
       </main>
 
-      {!ended && <section className={`dock${inHand ? ' in-hand' : ''}`} aria-label="Controls">
+      {!ended && <section className={`dock${inHand || reveal.hidingResult ? ' in-hand' : ''}`} aria-label="Controls">
         {error && <p className="error" role="alert">{error}</p>}
         {yourTurn && hand ? (
           <Betting key={`${hand.id}:${hand.version}:${precision}`} view={view} hand={hand} precision={precision} disabled={disabled || paused} send={controls.send} />
         ) : (
           <div className="dock-row">
-            <p>{dockMessage(view, betweenHands)}</p>
+            <p>{reveal.hidingResult ? 'Showdown' : dockMessage(view, betweenHands)}</p>
             <div className="button-row">
-              <SeatPrompt {...controls} />
+              {!reveal.hidingResult && <SeatPrompt {...controls} />}
               {hosting && betweenHands && <button disabled={disabled || !view.canDeal} onClick={() => controls.send({ type: 'deal' })}>{hand ? 'Deal next hand' : 'Deal hand'}</button>}
             </div>
           </div>

@@ -6,16 +6,18 @@ const suits: Record<string, { path: string; name: string }> = {
 };
 const ranks: Record<string, string> = { A: 'Ace', K: 'King', Q: 'Queen', J: 'Jack', T: '10' };
 
-export function Card({ card, hidden }: { card?: string; hidden?: boolean }) {
+export function Card({ card, hidden, reveal }: { card?: string; hidden?: boolean; reveal?: { delay: number; dealt?: boolean } | undefined }) {
   if (!card) return <span className={`card ${hidden ? 'card-back' : 'card-empty'}`} aria-hidden="true" />;
   const rank = card[0]!;
   const suitKey = card[1]!;
   const suit = suits[suitKey]!;
   const red = suitKey === 'd' || suitKey === 'h';
   return (
-    <span className={`card card-face${red ? ' red' : ''}`} role="img" aria-label={`${ranks[rank] ?? rank} of ${suit.name}`}>
+    <span className={`card card-face${red ? ' red' : ''}${reveal ? ' reveal' : ''}${reveal?.dealt ? ' dealt' : ''}`}
+      style={reveal && { animationDelay: `${reveal.delay}ms` }} role="img" aria-label={`${ranks[rank] ?? rank} of ${suit.name}`}>
       <span aria-hidden="true">{rank === 'T' ? '10' : rank}</span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d={suit.path} /></svg>
+      {reveal && <span className="card-cover" aria-hidden="true" />}
     </span>
   );
 }

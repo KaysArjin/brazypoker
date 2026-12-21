@@ -3,6 +3,7 @@ import { clockwise } from '@brazypoker/engine';
 import type { Player, RoomView } from '@brazypoker/protocol';
 import { Card } from './card';
 import { chips } from './chips';
+import type { Reveal } from './reveal';
 import { TurnClock } from './turn-clock';
 
 export type SeatedView = Extract<RoomView, { status: 'admitted' }>;
@@ -38,13 +39,15 @@ export function Clock({ view }: { view: SeatedView }) {
     remainingMs={clock.remainingMs} turnSeconds={clock.turnSeconds} paused={clock.paused} />;
 }
 
-function Seat({ player, view, precision, slot }: { player: Player; view: SeatedView; precision: number; slot: string }) {
+function Seat({ player, view, precision, slot, reveal }: { player: Player; view: SeatedView; precision: number; slot: string; reveal: Reveal }) {
   const { hand } = view;
   const own = player.id === view.viewerId;
   const current = hand?.players.find((entry) => entry.id === player.id);
   const complete = hand?.street === 'complete';
   const acting = hand?.actor === player.id;
-  const won = hand?.payouts[player.id] ?? 0;
+  const payout = hand?.payouts[player.id] ?? 0;
+  const won = reveal.hidingResult ? 0 : payout;
+  const chipsShown = reveal.hidingResult ? Math.max(0, player.stack - payout) : player.stack;
 
   const marks: [string, string][] = [];
   if (current && hand?.positions.button === current.seat) marks.push(['D', 'Dealer']);
@@ -52,14 +55,16 @@ function Seat({ player, view, precision, slot }: { player: Player; view: SeatedV
   if (current && hand?.positions.bigBlind === current.seat) marks.push(['BB', 'Big blind']);
 
   let status = '';
-  if (player.buyInRequested) status = 'Buy-in pending';
+  if (reveal.hidingResult && current && !current.folded && chipsShown === 0) status = 'All in';
+  else if (player.buyInRequested) status = 'Buy-in pending';
   else if (player.status !== 'ready') status = seatStatus[player.status];
   else if (current?.stack === 0 && !current.folded && !complete) status = 'All in';
   else if (current?.folded && own) status = 'Folded';
 
-  const stack = chips(player.stack, precision);
+  const stack = chips(chipsShown, precision);
   const winnings = chips(won, precision);
   const showCards = current && (current.cards.length > 0 || (!current.folded && !complete));
+  const turnOver = own ? reveal.ownCards : reveal.showdown;
   const classes = ['seat', slot, own && 'own', acting && 'acting', current?.folded && 'folded', won > 0 && 'winner'];
 
   return (
@@ -70,17 +75,19 @@ function Seat({ player, view, precision, slot }: { player: Player; view: SeatedV
         ))}
       </div>}
       <div className="seat-name"><strong title={player.nickname}>{player.nickname}</strong>{acting && !own && <Clock view={view} />}</div>
-      {status && player.stack === 0 ? <div className="seat-status">{status}</div>
+      {status && chipsShown === 0 ? <div className="seat-status">{status}</div>
         : <div className={`seat-stack${stack.length > 9 ? ' full-row' : stack.length > 6 ? ' long' : ''}`}>{stack}</div>}
       <div className="seat-cards">
         {showCards && (
           <div className="cards" role="group" aria-label={current.cards.length ? 'Hole cards' : 'Hidden hole cards'}>
-            {current.cards.length ? current.cards.map((card) => <Card key={card} card={card} />) : <><Card hidden /><Card hidden /></>}
+            {current.cards.length ? current.cards.map((card, index) => (
+              <Card key={card} card={card} reveal={turnOver ? { delay: index * 90 } : undefined} />
+            )) : <><Card hidden /><Card hidden /></>}
           </div>
         )}
         {current?.folded && !own && <span className="seat-folded">Folded</span>}
       </div>
-      {status && player.stack > 0 && <div className="seat-status extra">{status}</div>}
+      {status && chipsShown > 0 && <div className="seat-status extra">{status}</div>}
       {current && current.streetBet > 0 && <div className="wager"><span className="visually-hidden">Bet </span>{chips(current.streetBet, precision)}</div>}
       {won > 0 && <div className={`wager won${winnings.length > 6 ? ' long' : ''}`}><span className="visually-hidden">Won </span>+{winnings}</div>}
     </section>
@@ -91,7 +98,7 @@ const streetNames: Record<Hand['street'], string> = {
   preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River', complete: 'Complete',
 };
 
-function Board({ view, precision }: { view: SeatedView; precision: number }) {
+function Board({ view, precision, reveal }: { view: SeatedView; precision: number; reveal: Reveal }) {
   const { hand, lastTimeout } = view;
   const name = (id: string) => playerName(view, id);
   const pot = hand?.pots.reduce((total, entry) => total + entry.amount, 0) ?? 0;
@@ -105,19 +112,25 @@ function Board({ view, precision }: { view: SeatedView; precision: number }) {
       <div className="cards" role="group" aria-label="Community cards">
         {Array.from({ length: 5 }, (_, index) => {
           const card = hand?.board[index];
-          return card ? <Card key={card} card={card} /> : <Card key={index} />;
+          const delay = reveal.board[index];
+          return (
+            <span key={index} className="board-slot">
+              <Card />
+              {card && <Card key={card} card={card} reveal={delay === undefined ? undefined : { delay, dealt: true }} />}
+            </span>
+          );
         })}
       </div>
       <div className={`outcome${hand?.actor ? ' turn-note' : ''}`} aria-live="polite">
         {hand?.actor && (hand.actor === view.viewerId ? 'Your turn' : `${name(hand.actor)} to act`)}
-        {hand?.street === 'complete' && Object.entries(hand.payouts).map(([id, amount]) => (
+        {hand?.street === 'complete' && !reveal.hidingResult && Object.entries(hand.payouts).map(([id, amount]) => (
           <div key={id}>{name(id)} wins {chips(amount, precision)}</div>
         ))}
       </div>
       {lastTimeout && <p className="board-note" role="status">
         {name(lastTimeout.playerId)} ran out of time and {lastTimeout.action === 'check' ? 'checked' : 'folded'}.
       </p>}
-      {hand?.showdown && hand.pots.length > 1 && (
+      {hand?.showdown && !reveal.hidingResult && hand.pots.length > 1 && (
         <ul className="board-note">
           {hand.pots.map(({ amount, winners }, index) => (
             <li key={index}>
@@ -130,17 +143,17 @@ function Board({ view, precision }: { view: SeatedView; precision: number }) {
   );
 }
 
-export function Table({ view, precision, empty }: { view: SeatedView; precision: number; empty: ReactNode }) {
+export function Table({ view, precision, reveal, empty }: { view: SeatedView; precision: number; reveal: Reveal; empty: ReactNode }) {
   const own = view.players.find((player) => player.id === view.viewerId);
   const opponents = clockwise(view.players, own?.seat ?? 8).filter((player) => player !== own);
 
   return (
     <section className={`table seats-${opponents.length}`} aria-label="Poker table">
       {opponents.map((player, index) => (
-        <Seat key={player.id} player={player} view={view} precision={precision} slot={slots[opponents.length]![index]!} />
+        <Seat key={player.id} player={player} view={view} precision={precision} slot={slots[opponents.length]![index]!} reveal={reveal} />
       ))}
-      {opponents.length === 0 && !view.hand ? <div className="board">{empty}</div> : <Board view={view} precision={precision} />}
-      {own && <Seat player={own} view={view} precision={precision} slot="bottom" />}
+      {opponents.length === 0 && !view.hand ? <div className="board">{empty}</div> : <Board view={view} precision={precision} reveal={reveal} />}
+      {own && <Seat player={own} view={view} precision={precision} slot="bottom" reveal={reveal} />}
     </section>
   );
 }
