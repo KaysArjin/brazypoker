@@ -1,4 +1,4 @@
-import type { Action, Card, Pot, Street, playerView } from '@brazypoker/engine';
+import type { Action, BountyResult, Card, Pot, Street, playerView } from '@brazypoker/engine';
 
 export interface Player {
   id: string;
@@ -18,6 +18,8 @@ export interface TableSettings {
   buyIn: number;
   precision: 0 | 2;
   turnSeconds: number;
+  /** Chips each player pays when someone wins with 7-2. Zero turns the bounty off. */
+  sevenDeuceBounty: number;
 }
 
 export interface LedgerEntry {
@@ -62,6 +64,7 @@ export interface HistoryHand {
   pots: Pot[];
   payouts: Record<string, number>;
   refunds: Record<string, number>;
+  bounty?: BountyResult;
 }
 
 export type HistoryResult = { ok: true; hands: HistoryHand[]; nextBefore: number | null } | { ok: false; error: string };
@@ -86,6 +89,8 @@ export type RoomView =
       denominationLocked: boolean;
       ended: boolean;
       clock: { turnSeconds: number; deadline: number | null; paused: boolean; recovered: boolean; remainingMs: number | null };
+      /** `claim` is what the viewer would collect by showing a 7-2 that won without a showdown. Only that player sees it. */
+      bounty: { amount: number; claim: number | null; result: BountyResult | null };
       lastTimeout: { playerId: string; action: 'check' | 'fold' } | null;
       handNumber: number;
       history: { latest: number | null; count: number; earlierUnavailable: boolean };
@@ -95,7 +100,7 @@ export type RoomView =
 export type RoomOperation =
   | { type: 'approve' | 'decline'; guestId: string }
   | { type: 'approve-buy-in' | 'decline-buy-in'; playerId: string }
-  | { type: 'take-seat' | 'cash-out' }
+  | { type: 'take-seat' | 'cash-out' | 'claim-bounty' }
   /** Omitting the amount requests the table's default buy-in. */
   | { type: 'request-buy-in'; amount?: number }
   | { type: 'sit-out'; sitOut: boolean }

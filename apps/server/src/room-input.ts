@@ -67,9 +67,11 @@ function settingsFrom(input: unknown): TableSettings {
     || (turnSeconds !== 0 && (turnSeconds < 5 || turnSeconds > 180))) {
     throw new RoomError('Turn time must be off or between 5 and 180 seconds.');
   }
+  // A page loaded before the bounty existed omits it.
+  const sevenDeuceBounty = settings.sevenDeuceBounty === undefined ? 0 : chipAmount(settings.sevenDeuceBounty, '7-2 bounty', 0);
   if (smallBlind > bigBlind) throw new RoomError('The small blind cannot exceed the big blind.');
   if (buyIn < bigBlind + ante) throw new RoomError('The buy-in must cover the big blind and ante.');
-  return { smallBlind, bigBlind, ante, buyIn, precision, turnSeconds };
+  return { smallBlind, bigBlind, ante, buyIn, precision, turnSeconds, sevenDeuceBounty };
 }
 
 export function commandFrom(input: unknown): RoomCommand {
@@ -94,6 +96,7 @@ export function commandFrom(input: unknown): RoomCommand {
       return amount === undefined ? { ...metadata, type } : { ...metadata, type, amount: chipAmount(amount, 'Buy-in') };
     case 'take-seat':
     case 'cash-out':
+    case 'claim-bounty':
     case 'pause':
     case 'resume':
     case 'end-session':

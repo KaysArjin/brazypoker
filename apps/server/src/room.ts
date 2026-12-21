@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
-  applyAction, assertHandInvariants, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView,
-  type Action, type HandState, type Positions, type SeatedPlayer,
+  applyAction, assertHandInvariants, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView, settleBounty, sevenDeuceWinners,
+  type Action, type BountyResult, type HandState, type Positions, type SeatedPlayer,
 } from '@brazypoker/engine';
 import type { HistoryResult, LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
 import { completedHand, historyForViewer, historyLimit, historyPageSize, recordAction, type SavedHistory } from './hand-history.js';
@@ -9,7 +9,7 @@ import { maxChipAmount, RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
 const maxBuyInMultiple = 10;
-const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0 };
+const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0, sevenDeuceBounty: 0 };
 const seatLimit = 9;
 const memberLimit = 64;
 const rememberedCommands = 256;
@@ -42,6 +42,8 @@ function newMember(nickname: string, seat: number | null): { member: Member; tok
 }
 
 type DealPlan = { players: SeatedPlayer[]; positions: Positions };
+/** The amount is captured at the deal. The claimant won without a showdown and has not shown their 7-2. */
+type Bounty = { amount: number; claimant: string | null; result: BountyResult | null };
 type Timeout = { playerId: string; action: 'check' | 'fold' };
 
 export interface RoomSnapshot {
@@ -59,6 +61,7 @@ export interface RoomSnapshot {
   clock: { paused: boolean; recovered: boolean; handTurnSeconds: number; deadline: number | null; remainingMs: number | null };
   lastTimeout: Timeout | null;
   history?: SavedHistory;
+  bounty?: Bounty;
 }
 
 export class Room {
@@ -79,6 +82,7 @@ export class Room {
   #pausedRemaining: number | null;
   #lastTimeout: Timeout | null;
   readonly #history: SavedHistory;
+  #bounty: Bounty;
 
   private constructor(state: RoomSnapshot) {
     this.id = state.id;
@@ -91,7 +95,8 @@ export class Room {
     this.#version = state.version;
     this.#handNumber = state.handNumber;
     this.#hand = state.hand;
-    this.#settings = state.settings;
+    // Rooms saved before a setting existed use its default.
+    this.#settings = { ...defaultSettings, ...state.settings };
     this.#ended = state.ended;
     this.#paused = state.clock.paused;
     this.#recovered = state.clock.recovered;
@@ -99,6 +104,7 @@ export class Room {
     this.#deadline = state.clock.deadline;
     this.#pausedRemaining = state.clock.paused ? state.clock.remainingMs : null;
     this.#lastTimeout = state.lastTimeout;
+    this.#bounty = state.bounty ?? { amount: 0, claimant: null, result: null };
     this.#history = state.history ?? { completed: [], activeActions: [], fullActionLog: state.hand === null };
     if (!state.history && state.hand?.street === 'complete') {
       this.#history.completed.push(completedHand(state.hand, state.handNumber, null, this.#history, (id) => this.#nickname(id)));
@@ -135,7 +141,7 @@ export class Room {
       format: 1 as const, id: this.id, version: this.#version,
       hostId: this.#host.id, members: [...this.#members.values()], ledger: this.#ledger,
       accepted: [...this.#accepted], handNumber: this.#handNumber, hand: this.#hand,
-      settings: this.#settings, ended: this.#ended, lastTimeout: this.#lastTimeout, history: this.#history,
+      settings: this.#settings, ended: this.#ended, lastTimeout: this.#lastTimeout, history: this.#history, bounty: this.#bounty,
       clock: {
         paused: this.#paused, recovered: this.#recovered, handTurnSeconds: this.#handTurnSeconds,
         deadline: this.#deadline, remainingMs: this.#remainingMs(now),
@@ -233,6 +239,13 @@ export class Room {
       return { ...request(entry), seat: entry.seat, stack, status, buyInRequested: entry.buyInRequest !== null };
     });
 
+    const { amount, claimant, result } = this.#bounty;
+    const hand = this.#hand && playerView(this.#hand, member.id);
+    for (const player of hand?.players ?? []) {
+      // A paid bounty turns the winning cards face up.
+      if (result?.winners.includes(player.id)) player.cards = [...this.#hand!.players.find(({ id }) => id === player.id)!.cards];
+    }
+
     return {
       status: 'admitted', version: this.#version, viewerId: member.id, isHost, players,
       joinRequests: isHost ? members.filter((entry) => !entry.admitted).map(request) : [],
@@ -248,13 +261,17 @@ export class Room {
         paused: this.#paused, recovered: this.#recovered, deadline: this.#deadline,
         remainingMs: this.#remainingMs(Date.now()),
       },
+      bounty: {
+        amount: active || result ? amount : this.#settings.sevenDeuceBounty, result,
+        claim: claimant === member.id && !this.#ended ? this.#bountyFor([claimant]).collected[claimant] ?? null : null,
+      },
       lastTimeout: this.#lastTimeout,
       history: {
         latest: this.#history.completed.at(-1)?.number ?? null,
         count: this.#history.completed.length,
         earlierUnavailable: this.#handNumber - (active ? 1 : 0) > this.#history.completed.length,
       },
-      hand: this.#hand && playerView(this.#hand, member.id),
+      hand,
     };
   }
 
@@ -325,6 +342,10 @@ export class Room {
         break;
       case 'sit-out':
         this.#setSitOut(member, command.sitOut);
+        break;
+      case 'claim-bounty':
+        if (this.#bounty.claimant !== member.id) throw new RoomError('There is no bounty to collect.', 409);
+        this.#payBounty([member.id]);
         break;
       case 'cash-out':
         this.#requireSeat(member);
@@ -464,6 +485,7 @@ export class Room {
 
   #cashOut(member: Member, actor = member): void {
     if (member.stack > 0) this.#record(member, actor, 'cash-out', member.stack);
+    if (this.#bounty.claimant === member.id) this.#bounty.claimant = null;
     member.stack = 0;
     member.seat = null;
     member.entry = 'out';
@@ -505,7 +527,7 @@ export class Room {
       throw new RoomError('At least two players need chips and must be ready to play.', 409);
     }
     const { players, positions } = plan;
-    const { smallBlind, bigBlind, ante, turnSeconds } = this.#settings;
+    const { smallBlind, bigBlind, ante, turnSeconds, sevenDeuceBounty } = this.#settings;
     const hand = createHand({
       id: randomUUID(), players: players.map(({ id, seat, stack }) => ({ id, seat, stack })),
       smallBlind, bigBlind, ante, deck: createShuffledDeck(), button: positions.button, positions,
@@ -513,6 +535,7 @@ export class Room {
     for (const player of players) this.#members.get(player.id)!.entry = 'ready';
     this.#hand = hand;
     this.#handNumber++;
+    this.#bounty = { amount: sevenDeuceBounty, claimant: null, result: null };
     this.#history.activeActions = [];
     this.#history.fullActionLog = true;
     this.#lastTimeout = null;
@@ -538,11 +561,34 @@ export class Room {
     this.#deadline = this.#activeHand() && this.#handTurnSeconds > 0 ? now + this.#handTurnSeconds * 1000 : null;
   }
 
+  #bountyFor(winners: string[]): BountyResult {
+    // Chips bought after the hand are not at risk, and a player who has cashed out has none left to pay.
+    const players = this.#hand!.players.map(({ id, stack }) => ({ id, stack: Math.min(stack, this.#members.get(id)!.stack) }));
+    return settleBounty(this.#bounty.amount, winners, players);
+  }
+
+  #payBounty(winners: string[]): void {
+    const result = this.#bountyFor(winners);
+    this.#bounty.result = result;
+    this.#bounty.claimant = null;
+    const record = this.#history.completed.at(-1)!;
+    record.bounty = result;
+    for (const player of record.players) {
+      const change = (result.collected[player.id] ?? 0) - (result.paid[player.id] ?? 0);
+      this.#members.get(player.id)!.stack += change;
+      player.stack += change;
+    }
+  }
+
   #settle(hand: HandState, now: number): void {
     this.#history.completed.push(completedHand(hand, this.#handNumber, new Date(now).toISOString(), this.#history, (id) => this.#nickname(id)));
     if (this.#history.completed.length > historyLimit) this.#history.completed.shift();
     this.#history.activeActions = [];
     for (const player of hand.players) this.#members.get(player.id)!.stack = player.stack;
+    const bountyWinners = this.#bounty.amount > 0 ? sevenDeuceWinners(hand) : [];
+    if (hand.showdown && bountyWinners.length > 0) this.#payBounty(bountyWinners);
+    else this.#bounty.claimant = bountyWinners[0] ?? null;
+    // Queued cash-outs come last so a player who is leaving still pays or collects.
     for (const member of this.#members.values()) {
       if (member.leaving) this.#cashOut(member);
     }

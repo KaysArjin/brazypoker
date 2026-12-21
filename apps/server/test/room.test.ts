@@ -123,6 +123,97 @@ describe('room seats and ledger', () => {
     expect(view(room, host).buyInRange.max).toBe(1_000_000_000);
   });
 
+  // Three seats are dealt in the order first guest, second guest, host.
+  function bountyTable(amount = 20) {
+    const { room, host, players } = table(3);
+    send(room, host, { type: 'update-settings', settings: { ...view(room, host).settings, sevenDeuceBounty: amount } });
+    return { room, host, first: players[1]!, second: players[2]! };
+  }
+  const stacks = (room: Room, player: string) => view(room, player).players.map(({ stack }) => stack);
+
+  it('pays a 7-2 bounty at showdown from everyone dealt in, including folded and leaving players', () => {
+    const { room, host, first, second } = bountyTable();
+    shuffle.mockReturnValue(riggedDeck('7s Ah Kc 2d Qh Kd 3c 7h 2h 9s 4c Tc 5d Jd'));
+    send(room, host, { type: 'deal' });
+    act(room, host, { type: 'fold' });
+    send(room, host, { type: 'cash-out' });
+    act(room, host, { type: 'call' });
+    while (view(room, host).hand?.actor) act(room, host, { type: 'check' });
+    const after = view(room, second);
+    expect(after.hand).toMatchObject({ showdown: true, payouts: { [first]: 20 } });
+    expect(after.bounty).toEqual({ amount: 20, claim: null,
+      result: { winners: [first], paid: { [host]: 20, [second]: 20 }, collected: { [first]: 40 } } });
+    expect(stacks(room, second)).toEqual([1050, 970]);
+    expect(after.ledger.entries.at(-1)).toMatchObject({ type: 'cash-out', playerId: host, amount: 980 });
+    expect(after.ledger.balances.reduce((total, row) => total + row.profitLoss!, 0)).toBe(0);
+    const record = room.readHistory(second, null).hands[0]!;
+    expect(record.bounty?.collected).toEqual({ [first]: 40 });
+    expect(record.players.map(({ stack }) => stack).sort()).toEqual([1050, 970, 980]);
+  });
+
+  it('lets only the winner of a folded 7-2 hand show it, once, and before the next deal', () => {
+    const { room, host, first, second } = bountyTable();
+    shuffle.mockReturnValue(riggedDeck('Ah 7s Kc Qh 2s Kd'));
+    send(room, host, { type: 'deal' });
+    foldToWinner(room, host);
+    for (const player of [host, first]) {
+      const other = view(room, player);
+      expect(other.bounty).toEqual({ amount: 20, claim: null, result: null });
+      expect(other.hand!.players.find(({ id }) => id === second)!.cards).toEqual([]);
+      expect(room.readHistory(player, null).hands[0]!.players.find(({ id }) => id === second)!.cards).toEqual([]);
+      expect(JSON.stringify(other)).not.toContain('7s');
+      expect(() => send(room, player, { type: 'claim-bounty' })).toThrow('no bounty');
+    }
+    expect(view(room, second).bounty.claim).toBe(40);
+
+    const restored = Room.recover(room.snapshot());
+    send(restored, second, { type: 'claim-bounty' });
+    expect(stacks(restored, host)).toEqual([980, 975, 1045]);
+    expect(view(restored, first).hand!.players.find(({ id }) => id === second)!.cards).toEqual(['7s', '2s']);
+    expect(view(restored, first).hand!.players.find(({ id }) => id === host)!.cards).toEqual([]);
+    expect(restored.readHistory(first, null).hands[0]!.players.find(({ id }) => id === second)!.cards).toEqual(['7s', '2s']);
+    expect(() => send(restored, second, { type: 'claim-bounty' })).toThrow('no bounty');
+
+    send(room, host, { type: 'deal' });
+    expect(view(room, second).bounty).toEqual({ amount: 20, claim: null, result: null });
+    expect(() => send(room, second, { type: 'claim-bounty' })).toThrow('no bounty');
+  });
+
+  it('leaves a missed claim unpaid and never charges chips bought after the hand', () => {
+    const { room, host, first, second } = bountyTable(5000);
+    shuffle.mockReturnValue(riggedDeck('Ah 7s Kc Qh 2s Kd'));
+    send(room, host, { type: 'deal' });
+    foldToWinner(room, host);
+    send(room, first, { type: 'cash-out' });
+    send(room, first, { type: 'take-seat' });
+    fund(room, host, first);
+    expect(view(room, second).bounty.claim).toBe(1995);
+    send(room, second, { type: 'claim-bounty' });
+    expect(stacks(room, host)).toEqual([0, 5, 3000]);
+    expect(view(room, host).ledger.balances.reduce((total, row) => total + row.profitLoss!, 0)).toBe(0);
+  });
+
+  it('keeps the bounty off by default, captures it at the deal and accepts older settings', () => {
+    const { room, host } = table(2);
+    const { settings } = view(room, host);
+    expect(settings.sevenDeuceBounty).toBe(0);
+    shuffle.mockReturnValue(riggedDeck('7s Ah 2d Kh'));
+    send(room, host, { type: 'deal' });
+    send(room, host, { type: 'update-settings', settings: { ...settings, sevenDeuceBounty: 50 } });
+    expect(view(room, host).bounty.amount).toBe(0);
+    foldToWinner(room, host);
+    expect(view(room, view(room, host).players[1]!.id).bounty.claim).toBeNull();
+
+    const { sevenDeuceBounty: _, ...older } = settings;
+    const message = { type: 'update-settings', requestId: 'old', expectedVersion: 0 };
+    expect(commandFrom({ ...message, settings: older })).toMatchObject({ settings: { sevenDeuceBounty: 0 } });
+    expect(() => commandFrom({ ...message, settings: { ...settings, sevenDeuceBounty: -5 } })).toThrow('7-2 bounty');
+    const { bounty: __, ...saved } = room.snapshot();
+    const restored = Room.recover({ ...saved, settings: older as typeof settings });
+    expect(view(restored, host).settings.sevenDeuceBounty).toBe(0);
+    send(restored, host, { type: 'deal' });
+  });
+
   it('applies edited stakes on the next deal and rejects invalid wire amounts', () => {
     const { room, host } = table(2);
     send(room, host, { type: 'deal' });

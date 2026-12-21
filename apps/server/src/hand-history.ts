@@ -44,7 +44,7 @@ export function historyForViewer(hand: HistoryHand, viewerId: string): HistoryHa
     ...hand,
     players: hand.players.map((player) => ({
       ...player,
-      cards: player.id === viewerId || (hand.showdown && !player.folded) ? player.cards : [],
+      cards: player.id === viewerId || (hand.showdown && !player.folded) || hand.bounty?.winners.includes(player.id) ? player.cards : [],
     })),
   };
 }

@@ -19,14 +19,29 @@ const panelTitles: Record<PanelName, string> = {
   invite: 'Invites and requests', ledger: 'Session ledger', history: 'Hand history', options: 'Table options',
 };
 
-function dockMessage(view: SeatedView, betweenHands: boolean): string {
+const showWindowMs = 5000;
+
+/** Gives a winner whose opponents folded time to show a 7-2 before the host deals and ends the chance. */
+function useShowWindow(handId: string | null): boolean {
+  const [closed, setClosed] = useState<string | null>(null);
+  useEffect(() => {
+    if (!handId) return;
+    const timer = window.setTimeout(() => setClosed(handId), showWindowMs);
+    return () => window.clearTimeout(timer);
+  }, [handId]);
+  return handId !== null && closed !== handId;
+}
+
+function dockMessage(view: SeatedView, betweenHands: boolean, holdingDeal: boolean): string {
   const own = view.players.find((player) => player.id === view.viewerId);
   if (own?.status === 'leaving') return 'Your seat will be released after this hand.';
   if (own?.buyInRequested) return 'Buy-in pending. Waiting for the host.';
   if (!own) return view.canTakeSeat ? 'You are watching.' : 'Waiting for an open seat.';
   if (!betweenHands) return view.hand?.actor ? `Waiting for ${playerName(view, view.hand.actor)}` : 'Hand in progress';
+  if (view.bounty.claim !== null) return 'Show your 7-2 to collect the bounty.';
   if (own.status === 'needs-chips') return 'Buy in to play the next hand.';
   if (view.clock.paused) return 'Table paused.';
+  if (holdingDeal && view.canDeal) return 'Giving the winner time to show.';
   if (view.isHost) return view.canDeal ? 'Ready to deal.' : 'Two players need chips and must be ready to play.';
   // Only the host's view says whether a deal is possible.
   return 'Waiting for the host to deal.';
@@ -40,7 +55,12 @@ export function PokerRoom({ roomId }: { roomId: string }) {
   const ended = admitted?.ended ?? false;
   const yourTurn = admitted?.hand != null && admitted.hand.actor === admitted.viewerId;
 
-  const reveal = useReveal(admitted ? admitted.hand : undefined);
+  const reveal = useReveal(admitted ? admitted.hand : undefined, admitted?.bounty.result != null);
+
+  // Every hand won by folds gets the same pause, so it says nothing about the winner's cards.
+  const lastHand = admitted?.isHost && admitted.bounty.amount > 0 && !admitted.bounty.result ? admitted.hand : null;
+  const winnerMayShow = lastHand?.street === 'complete' && !lastHand.showdown && !(admitted!.viewerId in lastHand.payouts);
+  const holdingDeal = useShowWindow(winnerMayShow ? lastHand.id : null);
 
   useEffect(() => { if (ended) setPanel('ledger'); }, [ended]);
   useEffect(() => {
@@ -69,6 +89,8 @@ export function PokerRoom({ roomId }: { roomId: string }) {
   const pendingStakes = !betweenHands && hand && (
     hand.smallBlind !== settings.smallBlind || hand.bigBlind !== settings.bigBlind || hand.ante !== settings.ante
   );
+  const { bounty } = view;
+  const pendingBounty = !betweenHands && bounty.amount !== settings.sevenDeuceBounty;
   const pendingTimer = !betweenHands && turnSeconds !== settings.turnSeconds;
   const inHand = !betweenHands && hand?.players.some((player) => player.id === view.viewerId && !player.folded);
 
@@ -87,7 +109,8 @@ export function PokerRoom({ roomId }: { roomId: string }) {
           <h1><a href="/" translate="no">Brazy Poker</a></h1>
           <p className="muted">
             <span className="wide-only">No-limit Hold’em · Blinds </span>{chips(stakes.smallBlind, precision)}/{chips(stakes.bigBlind, precision)}
-            {stakes.ante > 0 && ` · Ante ${chips(stakes.ante, precision)}`} · {view.players.length}/{view.seatLimit} seats
+            {stakes.ante > 0 && ` · Ante ${chips(stakes.ante, precision)}`}
+            {bounty.amount > 0 && <> · 7-2<span className="wide-only"> bounty</span>: {chips(bounty.amount, precision)}</>} · {view.players.length}/{view.seatLimit} seats
           </p>
         </div>
         <nav aria-label="Room">
@@ -115,8 +138,9 @@ export function PokerRoom({ roomId }: { roomId: string }) {
             : `${requests} requests are waiting.`}</p>
           <button className="secondary" onClick={() => setPanel('invite')}>Review</button>
         </div>}
-        {(pendingStakes || pendingTimer) && <p className="notice">
+        {(pendingStakes || pendingBounty || pendingTimer) && <p className="notice">
           Next hand{pendingStakes && ` · Blinds ${chips(settings.smallBlind, precision)}/${chips(settings.bigBlind, precision)} · Ante ${chips(settings.ante, precision)}`}
+          {pendingBounty && ` · 7-2 bounty ${settings.sevenDeuceBounty > 0 ? chips(settings.sevenDeuceBounty, precision) : 'off'}`}
           {pendingTimer && ` · Timer ${settings.turnSeconds > 0 ? `${settings.turnSeconds}s per turn` : 'off'}`}
         </p>}
       </div>
@@ -131,10 +155,11 @@ export function PokerRoom({ roomId }: { roomId: string }) {
           <Betting key={`${hand.id}:${hand.version}:${precision}`} view={view} hand={hand} precision={precision} disabled={disabled || paused} send={controls.send} />
         ) : (
           <div className="dock-row">
-            <p>{reveal.hidingResult ? 'Showdown' : dockMessage(view, betweenHands)}</p>
+            <p>{reveal.hidingResult ? 'Showdown' : dockMessage(view, betweenHands, holdingDeal)}</p>
             <div className="button-row">
               {!reveal.hidingResult && <SeatPrompt {...controls} />}
-              {hosting && betweenHands && <button disabled={disabled || !view.canDeal} onClick={() => controls.send({ type: 'deal' })}>{hand ? 'Deal next hand' : 'Deal hand'}</button>}
+              {bounty.claim !== null && <button className="claim" disabled={disabled} onClick={() => controls.send({ type: 'claim-bounty' })}>Show 7-2 · Collect {chips(bounty.claim, precision)}</button>}
+              {hosting && betweenHands && <button className={bounty.claim === null ? undefined : 'secondary'} disabled={disabled || !view.canDeal || holdingDeal} onClick={() => controls.send({ type: 'deal' })}>{hand ? 'Deal next hand' : 'Deal hand'}</button>}
             </div>
           </div>
         )}
@@ -143,7 +168,7 @@ export function PokerRoom({ roomId }: { roomId: string }) {
       {openPanel && <Panel key={openPanel} title={openPanel === 'ledger' && ended ? 'Final session ledger' : panelTitles[openPanel]} onClose={() => setPanel(null)}>
         {openPanel === 'invite' && <><HostRequests {...controls} /><Invite /></>}
         {openPanel === 'ledger' && <Ledger ledger={view.ledger} precision={precision} />}
-        {openPanel === 'history' && <HandHistory history={view.history} viewerId={view.viewerId} precision={precision}
+        {openPanel === 'history' && <HandHistory key={bounty.result ? 'shown' : ''} history={view.history} viewerId={view.viewerId} precision={precision}
           connected={!disconnected} load={loadHistory} />}
         {openPanel === 'options' && <>
           {!ended && <SeatOptions {...controls} />}
@@ -160,7 +185,7 @@ export function PokerRoom({ roomId }: { roomId: string }) {
             </select>
           </div>}
           {hosting && <section className="option-group" aria-labelledby="stakes-options">
-            <h3 id="stakes-options">Stakes and timer</h3>
+            <h3 id="stakes-options">Stakes, timer and bounty</h3>
             <SettingsForm key={JSON.stringify(settings)} settings={settings} locked={view.denominationLocked} disabled={disabled} send={controls.send} />
           </section>}
         </>}

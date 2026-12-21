@@ -310,14 +310,14 @@ main { display: grid; align-items: center; min-width: 0; }
 .own .seat-stack.long, .own .seat-stack.full-row { font-size: .9375rem; }
 .own .seat-cards .cards { --card: var(--own-card); gap: .25rem; }
 
-.board { display: grid; justify-items: center; gap: .3rem; text-align: center; padding-inline: .5rem; }
+.board { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: .3rem; text-align: center; padding-inline: .5rem; }
 .board-street, .board-note { font-size: .8125rem; color: #cbd9d1; }
 .board-head { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; column-gap: .75rem; }
 .pot { font-size: 1.25rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .pot span { font-size: .875rem; font-weight: 500; }
 .outcome { min-height: 1.35rem; color: var(--gold); font-weight: 650; overflow-wrap: anywhere; }
 .outcome.turn-note { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
-.board-note { list-style: none; margin: 0; padding: 0; }
+.board-note { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
 .board .invite { width: min(100%, 20rem); padding: 1rem; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: .625rem; }
 
 /* Action dock */
@@ -454,7 +454,9 @@ summary { min-height: 2.75rem; display: list-item; align-content: center; cursor
 
 /* The amount field and its button say enough on a phone, and one row keeps the player's cards in view. */
 @media (max-width: 43.99rem) {
-  .dock-row:has(.buy-in) p { display: none; }
+  .dock-row:has(.buy-in, .claim) p { display: none; }
+  .dock-row:has(.claim) .button-row { flex: 1 1 auto; }
+  .dock-row .claim { flex: 1 1 auto; }
   .dock-row:has(.buy-in) .button-row, .buy-in { flex: 1 1 auto; }
   .buy-in input { flex: 1 1 5rem; width: 5rem; }
   .seat:not(.own) .seat-stack.snug { font-size: .8125rem; letter-spacing: -.03em; }

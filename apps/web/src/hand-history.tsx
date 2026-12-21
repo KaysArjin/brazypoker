@@ -57,6 +57,7 @@ function HandRecord({ hand, viewerId, precision }: { hand: HistoryHand; viewerId
               <li key={index}>{index === 0 ? 'Main pot' : `Side pot ${index}`} · {amount(pot.amount)} · {pot.winners.map(name).join(', ')}</li>
             )) : winners.map((winner) => <li key={winner}>{winner} without showdown</li>)}
             {Object.entries(hand.refunds).map(([id, refund]) => <li key={id}>{name(id)} gets {amount(refund)} back</li>)}
+            {Object.entries(hand.bounty?.collected ?? {}).map(([id, total]) => <li key={`bounty-${id}`}>{name(id)} collects a 7-2 bounty of {amount(total)}</li>)}
           </ul>
         </section>
         <section aria-label="Actions">

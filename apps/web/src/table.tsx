@@ -45,9 +45,11 @@ function Seat({ player, view, precision, slot, reveal }: { player: Player; view:
   const current = hand?.players.find((entry) => entry.id === player.id);
   const complete = hand?.street === 'complete';
   const acting = hand?.actor === player.id;
-  const payout = hand?.payouts[player.id] ?? 0;
+  const bounty = view.bounty.result;
+  const collected = bounty?.collected[player.id] ?? 0;
+  const payout = (hand?.payouts[player.id] ?? 0) + collected;
   const won = reveal.hidingResult ? 0 : payout;
-  const chipsShown = reveal.hidingResult ? Math.max(0, player.stack - payout) : player.stack;
+  const chipsShown = reveal.hidingResult ? Math.max(0, player.stack - payout + (bounty?.paid[player.id] ?? 0)) : player.stack;
 
   const marks: [string, string][] = [];
   if (current && hand?.positions.button === current.seat) marks.push(['D', 'Dealer']);
@@ -125,6 +127,9 @@ function Board({ view, precision, reveal }: { view: SeatedView; precision: numbe
         {hand?.actor && (hand.actor === view.viewerId ? 'Your turn' : `${name(hand.actor)} to act`)}
         {hand?.street === 'complete' && !reveal.hidingResult && Object.entries(hand.payouts).map(([id, amount]) => (
           <div key={id}>{name(id)} wins {chips(amount, precision)}</div>
+        ))}
+        {!reveal.hidingResult && Object.entries(view.bounty.result?.collected ?? {}).map(([id, amount]) => (
+          <div key={`bounty-${id}`}>{name(id)} collects {chips(amount, precision)} for 7-2</div>
         ))}
       </div>
       {lastTimeout && <p className="board-note" role="status">
