@@ -104,7 +104,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
         </div>
         <p id="bounty-rule" className="muted">Win with a seven and a two, and everyone else dealt in pays you. If everyone folds, show your cards to collect.</p>
       </>}
-      <p className="muted">Blinds, antes, the 7-2 bounty, and the turn timer apply on the next deal. Players can request a different buy-in, up to 10 times the default. Pending buy-ins keep their requested amount.</p>
+      <p className="muted">Blinds, antes, the turn timer, and any custom rules apply on the next deal. Players can request a different buy-in, up to 10 times the default. Pending buy-ins keep their requested amount.</p>
       <button disabled={disabled}>Save settings</button>
       {error && <p className="error" role="alert">{error}</p>}
     </form>
