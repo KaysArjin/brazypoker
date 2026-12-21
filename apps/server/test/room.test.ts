@@ -347,6 +347,25 @@ describe('room seats and ledger', () => {
     expect(view(room, sideWinner).players.find(({ id }) => id === sideWinner)).toMatchObject({ seat: 3, stack: 0 });
   });
 
+  it('shows undealt cards to any admitted player only after the hand and without changing the table', () => {
+    const { room, host, players } = table(2);
+    const guest = players[1]!;
+    shuffle.mockReturnValueOnce(riggedDeck('Ah 7s Kc Qh 3c 4d 5d 6d 8c 9d Tc Jd'));
+    send(room, host, { type: 'deal' });
+    const { id } = view(room, host).hand!;
+    expect(() => room.rabbitHunt(host, id)).toThrow('gone');
+    act(room, host, { type: 'fold' });
+    const before = room.snapshot();
+    for (const player of [host, guest]) expect(room.rabbitHunt(player, id)).toEqual(['4d', '5d', '6d', '9d', 'Jd']);
+    expect(room.snapshot()).toEqual(before);
+    expect(JSON.stringify(view(room, guest))).not.toContain('Jd');
+    const waiting = room.authenticate(room.join('Waiting', undefined))!;
+    expect(() => room.rabbitHunt(waiting, id)).toThrow('approve');
+    send(room, host, { type: 'deal' });
+    expect(() => room.rabbitHunt(host, id)).toThrow('gone');
+    expect(() => room.rabbitHunt(host, view(room, host).hand!.id)).toThrow('gone');
+  });
+
   it('deals automatically only after a finished hand with players who are playing', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(1000);

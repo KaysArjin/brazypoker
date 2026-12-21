@@ -280,6 +280,21 @@ export function applyAction(input: HandState, playerId: string, action: Action):
   return state;
 }
 
+/** Community cards that a hand won by folds never reached, with the usual burn before each street. */
+export function undealtBoard(state: HandState): Card[] {
+  if (state.street !== 'complete') return [];
+  const cards: Card[] = [];
+  let next = state.cursor;
+  for (let dealt = state.board.length; dealt < 5;) {
+    next++;
+    const count = dealt === 0 ? 3 : 1;
+    cards.push(...state.deck.slice(next, next + count));
+    next += count;
+    dealt += count;
+  }
+  return cards;
+}
+
 export function assertHandInvariants(state: HandState): void {
   let chips = 0;
   for (const player of state.players) {

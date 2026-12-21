@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { clockwise } from '@brazypoker/engine';
 import type { Player, RoomView } from '@brazypoker/protocol';
 import { Card } from './card';
@@ -100,9 +100,42 @@ const streetNames: Record<Hand['street'], string> = {
   preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River', complete: 'Complete',
 };
 
-function Board({ view, precision, reveal }: { view: SeatedView; precision: number; reveal: Reveal }) {
+type RabbitHunt = (handId: string) => Promise<string[] | null>;
+
+/** The cards a folded hand never reached. Tapping them turns them over for this player only. */
+function UndealtCards({ hand, onShow, cards }: { hand: Hand; onShow: () => void; cards: string[] | null }) {
+  const missing = 5 - hand.board.length;
+  if (!cards) {
+    return (
+      <button type="button" className="rabbit" aria-label="Rabbit hunt: show the cards that would have come" onClick={onShow}>
+        {Array.from({ length: missing }, (_, index) => <Card key={index} hidden />)}
+      </button>
+    );
+  }
+  return (
+    <span className="rabbit shown" role="group" aria-label="Cards that would have come">
+      {cards.map((card, index) => {
+        const position = hand.board.length + index;
+        // The flop turns together, then a beat for each later street.
+        const delay = position < 3 ? index * 90 : (position - Math.max(2, hand.board.length - 1)) * 380;
+        return <Card key={card} card={card} reveal={{ delay }} />;
+      })}
+    </span>
+  );
+}
+
+function Board({ view, precision, reveal, rabbitHunt }: { view: SeatedView; precision: number; reveal: Reveal; rabbitHunt: RabbitHunt }) {
   const { hand, lastTimeout } = view;
   const name = (id: string) => playerName(view, id);
+  const [hunted, setHunted] = useState<{ handId: string; cards: string[] } | null>(null);
+  const huntable = hand?.street === 'complete' && hand.board.length < 5;
+  const undealt = huntable && hunted?.handId === hand.id ? hunted.cards : null;
+
+  async function show(handId: string) {
+    const cards = await rabbitHunt(handId);
+    if (cards) setHunted({ handId, cards });
+  }
+
   const pot = hand?.pots.reduce((total, entry) => total + entry.amount, 0) ?? 0;
 
   return (
@@ -112,7 +145,7 @@ function Board({ view, precision, reveal }: { view: SeatedView; precision: numbe
         <p className="pot"><span>Pot</span> {chips(pot, precision)}</p>
       </div>
       <div className="cards" role="group" aria-label="Community cards">
-        {Array.from({ length: 5 }, (_, index) => {
+        {Array.from({ length: huntable ? hand.board.length : 5 }, (_, index) => {
           const card = hand?.board[index];
           const delay = reveal.board[index];
           return (
@@ -122,6 +155,7 @@ function Board({ view, precision, reveal }: { view: SeatedView; precision: numbe
             </span>
           );
         })}
+        {huntable && <UndealtCards key={hand.id} hand={hand} cards={undealt} onShow={() => void show(hand.id)} />}
       </div>
       <div className={`outcome${hand?.actor ? ' turn-note' : ''}`} aria-live="polite">
         {hand?.actor && (hand.actor === view.viewerId ? 'Your turn' : `${name(hand.actor)} to act`)}
@@ -132,6 +166,7 @@ function Board({ view, precision, reveal }: { view: SeatedView; precision: numbe
           <div key={`bounty-${id}`}>{name(id)} collects {chips(amount, precision)} for 7-2</div>
         ))}
       </div>
+      {huntable && <p className="board-note" role="status">{undealt ? 'Rabbit hunt · Only you see these' : 'Tap the cards to rabbit hunt'}</p>}
       {lastTimeout && <p className="board-note" role="status">
         {name(lastTimeout.playerId)} ran out of time and {lastTimeout.action === 'check' ? 'checked' : 'folded'}.
       </p>}
@@ -148,7 +183,9 @@ function Board({ view, precision, reveal }: { view: SeatedView; precision: numbe
   );
 }
 
-export function Table({ view, precision, reveal, empty }: { view: SeatedView; precision: number; reveal: Reveal; empty: ReactNode }) {
+export function Table({ view, precision, reveal, rabbitHunt, empty }: {
+  view: SeatedView; precision: number; reveal: Reveal; rabbitHunt: RabbitHunt; empty: ReactNode;
+}) {
   const own = view.players.find((player) => player.id === view.viewerId);
   const opponents = clockwise(view.players, own?.seat ?? 8).filter((player) => player !== own);
 
@@ -157,7 +194,7 @@ export function Table({ view, precision, reveal, empty }: { view: SeatedView; pr
       {opponents.map((player, index) => (
         <Seat key={player.id} player={player} view={view} precision={precision} slot={slots[opponents.length]![index]!} reveal={reveal} />
       ))}
-      {opponents.length === 0 && !view.hand ? <div className="board">{empty}</div> : <Board view={view} precision={precision} reveal={reveal} />}
+      {opponents.length === 0 && !view.hand ? <div className="board">{empty}</div> : <Board view={view} precision={precision} reveal={reveal} rabbitHunt={rabbitHunt} />}
       {own && <Seat player={own} view={view} precision={precision} slot="bottom" reveal={reveal} />}
     </section>
   );

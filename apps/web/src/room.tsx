@@ -61,7 +61,7 @@ function dockMessage(view: SeatedView, betweenHands: boolean, holdingDeal: boole
 }
 
 export function PokerRoom({ roomId }: { roomId: string }) {
-  const { view, connection, busy, error, send, loadHistory } = useRoom(roomId);
+  const { view, connection, busy, error, send, loadHistory, rabbitHunt } = useRoom(roomId);
   const [wholeChips, setWholeChips] = useState(() => localStorage.getItem('brazy-chip-display') === 'whole');
   const [panel, setPanel] = useState<PanelName | null>(null);
   const admitted = view?.status === 'admitted' ? view : null;
@@ -159,7 +159,7 @@ export function PokerRoom({ roomId }: { roomId: string }) {
       </div>
 
       <main>
-        <Table view={view} precision={precision} reveal={reveal} empty={hosting ? <Invite /> : <p className="muted">Waiting for players</p>} />
+        <Table view={view} precision={precision} reveal={reveal} rabbitHunt={rabbitHunt} empty={hosting ? <Invite /> : <p className="muted">Waiting for players</p>} />
       </main>
 
       {!ended && <section className={`dock${inHand || reveal.hidingResult ? ' in-hand' : ''}`} aria-label="Controls">

@@ -69,5 +69,12 @@ export function useRoom(roomId: string) {
     return socket.timeout(3500).emitWithAck('room:history', before);
   }, []);
 
-  return { view, connection, busy, error, send, loadHistory };
+  const rabbitHunt = useCallback(async (handId: string) => {
+    const socket = socketRef.current;
+    if (!socket?.connected) return null;
+    const result = await socket.timeout(3500).emitWithAck('room:rabbit-hunt', handId).catch(() => null);
+    return result?.ok ? result.cards : null;
+  }, []);
+
+  return { view, connection, busy, error, send, loadHistory, rabbitHunt };
 }

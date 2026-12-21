@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
-  applyAction, assertHandInvariants, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView, settleBounty, sevenDeuceWinners,
-  type Action, type BountyResult, type HandState, type Positions, type SeatedPlayer,
+  applyAction, assertHandInvariants, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView, settleBounty, sevenDeuceWinners, undealtBoard,
+  type Action, type BountyResult, type Card, type HandState, type Positions, type SeatedPlayer,
 } from '@brazypoker/engine';
 import type { HistoryResult, LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
 import { completedHand, historyForViewer, historyLimit, historyPageSize, recordAction, type SavedHistory } from './hand-history.js';
@@ -292,6 +292,13 @@ export class Room {
       },
       hand,
     };
+  }
+
+  /** The deck is dead once a hand is over, and the next hand has its own shuffle. */
+  rabbitHunt(memberId: string, handId: unknown): Card[] {
+    if (!this.#members.get(memberId)?.admitted) throw new RoomError('The host must approve your seat first.', 403);
+    if (this.#hand?.street !== 'complete' || this.#hand.id !== handId) throw new RoomError('Those cards are gone.', 409);
+    return undealtBoard(this.#hand);
   }
 
   readHistory(memberId: string, before: number | null): Extract<HistoryResult, { ok: true }> {

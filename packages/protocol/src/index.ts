@@ -71,6 +71,8 @@ export interface HistoryHand {
 
 export type HistoryResult = { ok: true; hands: HistoryHand[]; nextBefore: number | null } | { ok: false; error: string };
 
+export type RabbitResult = { ok: true; cards: Card[] } | { ok: false; error: string };
+
 export type RoomView =
   | { status: 'pending' }
   | { status: 'closed' }
@@ -118,6 +120,8 @@ export type CommandResult = { ok: true } | { ok: false; error: string };
 
 export interface ClientEvents {
   'room:command': (command: RoomCommand, acknowledge: (result: CommandResult) => void) => void;
+  /** Answers only the asking player and changes nothing at the table. */
+  'room:rabbit-hunt': (handId: string, acknowledge: (result: RabbitResult) => void) => void;
   'room:history': (before: number | null, acknowledge: (result: HistoryResult) => void) => void;
 }
 

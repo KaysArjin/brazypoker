@@ -276,6 +276,18 @@ io.on('connection', (socket) => {
       acknowledge({ ok: false, error: error instanceof RoomError ? error.message : 'Hand history could not be loaded.' });
     }
   });
+  socket.on('room:rabbit-hunt', (handId, acknowledge) => {
+    if (typeof acknowledge !== 'function') return;
+    try {
+      requireMessageBudget(roomId, memberId);
+      const room = rooms.get(roomId);
+      if (!room) throw new RoomError('Room not found.', 404);
+      acknowledge({ ok: true, cards: room.rabbitHunt(memberId, handId) });
+    } catch (error) {
+      if (!(error instanceof RoomError)) console.error(error);
+      acknowledge({ ok: false, error: error instanceof RoomError ? error.message : 'The cards could not be shown.' });
+    }
+  });
   socket.on('room:command', (input, acknowledge) => {
     if (typeof acknowledge !== 'function') return;
     try {

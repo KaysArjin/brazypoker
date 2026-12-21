@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAction, assertHandInvariants, buildPots, createDeck, createHand, firstPositions, legalActions, nextPositions, playerView, shuffleDeck, type Action, type HandState, type SeatedPlayer } from '../src/index.js';
+import { applyAction, assertHandInvariants, buildPots, createDeck, createHand, firstPositions, legalActions, nextPositions, playerView, shuffleDeck, undealtBoard, type Action, type HandState, type SeatedPlayer } from '../src/index.js';
 
 function players(stacks = [1000, 1000, 1000]): SeatedPlayer[] {
   return stacks.map((stack, seat) => ({ id: `p${seat}`, seat, stack }));
@@ -131,6 +131,23 @@ describe('no-limit betting', () => {
     expect(legalActions(state, 'p0').call).toBe(10);
     state = callOrCheck(callOrCheck(state));
     expect(state.street).toBe('flop');
+  });
+});
+
+describe('undealt board', () => {
+  it('matches the board the same deck would have reached from every street', () => {
+    const { board } = finish(hand());
+    for (const [checksDown, dealt] of [[0, 0], [3, 3], [6, 4], [9, 5]] as const) {
+      let state = hand();
+      for (let turn = 0; turn < checksDown; turn++) state = callOrCheck(state);
+      expect(state.board).toHaveLength(dealt);
+      expect(undealtBoard(state)).toEqual([]);
+      while (state.street !== 'complete') state = act(state, { type: 'fold' });
+      const before = structuredClone(state);
+      expect([...state.board, ...undealtBoard(state)]).toEqual(board);
+      expect(state).toEqual(before);
+    }
+    expect(undealtBoard(finish(hand()))).toEqual([]);
   });
 });
 

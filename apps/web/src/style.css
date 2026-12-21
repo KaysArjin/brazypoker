@@ -58,6 +58,7 @@ button.secondary { color: inherit; background: var(--raised); border-color: var(
 button.call { color: var(--text); background: #2c6551; border-color: #4d8a74; }
 button:disabled { opacity: .5; cursor: default; }
 @media (hover: hover) {
+  .rabbit:hover .card-back { opacity: 1; }
   button:not(:disabled):hover { filter: brightness(1.14); }
 }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
@@ -294,6 +295,10 @@ main { display: grid; align-items: center; min-width: 0; }
 }
 .board-slot { display: grid; }
 .board-slot > * { grid-area: 1 / 1; }
+/* Padding cancelled by the margin gives a single card a full touch target without moving it. */
+.rabbit { display: flex; gap: .25rem; min-height: 0; padding: .25rem; margin: -.25rem; background: none; border: 0; border-radius: .5rem; }
+.rabbit .card-back { opacity: .6; }
+.rabbit.shown .card { outline: 2px dashed var(--gold); outline-offset: 1px; }
 .card-empty { border: 1px dashed #7fa093; }
 .card-back { background: #8d3437; border: 2px solid #f0ece3; }
 .seat .cards { --card: 1.35rem; gap: .12rem; }
