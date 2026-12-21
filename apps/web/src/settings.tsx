@@ -59,7 +59,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
   return (
     <form className="settings-form" onSubmit={submit}>
       <label htmlFor="denomination">Session denomination</label>
-      <select id="denomination" value={precision} disabled={disabled || locked} onChange={(event) => changePrecision(event.target.value === '2' ? 2 : 0)}>
+      <select id="denomination" name="denomination" value={precision} disabled={disabled || locked} onChange={(event) => changePrecision(event.target.value === '2' ? 2 : 0)}>
         <option value={0}>Whole chips</option>
         <option value={2}>Decimal (100 chips = 1.00)</option>
       </select>
@@ -68,18 +68,18 @@ export function SettingsForm({ settings, locked, disabled, send }: {
         {amounts.map(([field, label]) => (
           <div key={field}>
             <label htmlFor={`settings-${field}`}>{label}</label>
-            <input id={`settings-${field}`} value={draft[field]} inputMode={precision === 0 ? 'numeric' : 'decimal'} required
+            <input id={`settings-${field}`} name={field} autoComplete="off" value={draft[field]} inputMode={precision === 0 ? 'numeric' : 'decimal'} required
               disabled={disabled} maxLength={14} onChange={(event) => setDraft({ ...draft, [field]: event.target.value })} />
           </div>
         ))}
       </div>
       <label className="check-label">
-        <input type="checkbox" checked={timerEnabled} disabled={disabled} onChange={(event) => setTimerEnabled(event.target.checked)} />
+        <input type="checkbox" name="turn-timer" checked={timerEnabled} disabled={disabled} onChange={(event) => setTimerEnabled(event.target.checked)} />
         Turn timer
       </label>
       {timerEnabled && <div className="turn-seconds">
         <label htmlFor="turn-seconds">Seconds per turn</label>
-        <input id="turn-seconds" type="number" min={5} max={180} step={1} value={turnSeconds} required
+        <input id="turn-seconds" name="turn-seconds" type="number" inputMode="numeric" autoComplete="off" min={5} max={180} step={1} value={turnSeconds} required
           disabled={disabled} onChange={(event) => setTurnSeconds(event.target.value)} />
       </div>}
       <p className="muted">Blinds, antes, and the turn timer apply on the next deal. Pending buy-ins keep their requested amount.</p>

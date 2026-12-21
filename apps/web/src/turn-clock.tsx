@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-export function TurnClock({ remainingMs, paused }: { remainingMs: number; paused: boolean }) {
+export function TurnClock({ remainingMs, turnSeconds, paused }: { remainingMs: number; turnSeconds: number; paused: boolean }) {
   const [remaining, setRemaining] = useState(remainingMs);
 
   useEffect(() => {
@@ -11,5 +11,11 @@ export function TurnClock({ remainingMs, paused }: { remainingMs: number; paused
     return () => window.clearInterval(interval);
   }, [paused, remainingMs]);
 
-  return <p role="timer" aria-label="Turn time remaining" className="turn-clock">{Math.ceil(remaining / 1000)}s left</p>;
+  const share = turnSeconds > 0 ? Math.min(1, remaining / (turnSeconds * 1000)) : 0;
+  return (
+    <span role="timer" aria-label="Turn time remaining" className={`turn-clock${remaining <= 5000 ? ' low' : ''}`}>
+      {Math.ceil(remaining / 1000)}s
+      <span className="turn-bar" aria-hidden="true"><span style={{ transform: `scaleX(${share})` }} /></span>
+    </span>
+  );
 }

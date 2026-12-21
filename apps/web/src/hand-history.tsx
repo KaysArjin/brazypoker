@@ -90,7 +90,6 @@ export function HandHistory({ history, viewerId, precision, connected, load }: {
   connected: boolean;
   load: (before: number | null) => Promise<HistoryResult>;
 }) {
-  const [open, setOpen] = useState(false);
   const [before, setBefore] = useState<number | null>(null);
   const [page, setPage] = useState<Extract<HistoryResult, { ok: true }> | null>(null);
   const [loading, setLoading] = useState(false);
@@ -98,7 +97,7 @@ export function HandHistory({ history, viewerId, precision, connected, load }: {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!open || !connected || history.latest === null) return;
+    if (!connected || history.latest === null) return;
     let cancelled = false;
     setLoading(true);
     setError('');
@@ -112,25 +111,22 @@ export function HandHistory({ history, viewerId, precision, connected, load }: {
       if (!cancelled) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open, connected, history.latest, before, retry, load]);
+  }, [connected, history.latest, before, retry, load]);
 
   return (
-    <details className="panel hand-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Hand history</summary>
-      {open && <div className="history-body">
-        {history.count === 0 && <p className="muted">No completed hands yet.</p>}
-        {history.earlierUnavailable && <p className="muted">Earlier hands are unavailable.</p>}
-        {loading && connected && <p className="muted" role="status">Loading hands…</p>}
-        {!connected && <p className="muted">History will update when the table reconnects.</p>}
-        {error && <p className="error" role="alert">{error}</p>}
-        {page?.hands.map((hand) => <HandRecord key={hand.id} hand={hand} viewerId={viewerId} precision={precision} />)}
-        {page && page.hands.length === 0 && before !== null && <p className="muted">No older hands available.</p>}
-        {(before !== null || page?.nextBefore != null || error) && <div className="action-buttons">
-          {before !== null && <button className="secondary" disabled={!connected || loading} onClick={() => setBefore(null)}>Latest hands</button>}
-          {page?.nextBefore != null && <button className="secondary" disabled={!connected || loading} onClick={() => setBefore(page.nextBefore)}>Older hands</button>}
-          {error && <button className="secondary" disabled={!connected || loading} onClick={() => setRetry(retry + 1)}>Retry</button>}
-        </div>}
+    <div className="history-body">
+      {history.count === 0 && <p className="muted">No completed hands yet.</p>}
+      {history.earlierUnavailable && <p className="muted">Earlier hands are unavailable.</p>}
+      {loading && connected && <p className="muted" role="status">Loading hands…</p>}
+      {!connected && <p className="muted">History will update when the table reconnects.</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {page?.hands.map((hand) => <HandRecord key={hand.id} hand={hand} viewerId={viewerId} precision={precision} />)}
+      {page && page.hands.length === 0 && before !== null && <p className="muted">No older hands available.</p>}
+      {(before !== null || page?.nextBefore != null || error) && <div className="button-row">
+        {before !== null && <button className="secondary" disabled={!connected || loading} onClick={() => setBefore(null)}>Latest hands</button>}
+        {page?.nextBefore != null && <button className="secondary" disabled={!connected || loading} onClick={() => setBefore(page.nextBefore)}>Older hands</button>}
+        {error && <button className="secondary" disabled={!connected || loading} onClick={() => setRetry(retry + 1)}>Retry</button>}
       </div>}
-    </details>
+    </div>
   );
 }

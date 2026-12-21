@@ -1,0 +1,146 @@
+import type { ReactNode } from 'react';
+import { clockwise } from '@brazypoker/engine';
+import type { Player, RoomView } from '@brazypoker/protocol';
+import { Card } from './card';
+import { chips } from './chips';
+import { TurnClock } from './turn-clock';
+
+export type SeatedView = Extract<RoomView, { status: 'admitted' }>;
+export type Hand = NonNullable<SeatedView['hand']>;
+
+// Clockwise from the viewer's left. A spectator can see nine seats, so the first takes the open place at the bottom.
+const slots: Record<number, string[]> = {
+  1: ['top'],
+  2: ['top-left', 'top-right'],
+  3: ['left-2', 'top', 'right-2'],
+  4: ['left-2', 'top-left', 'top-right', 'right-2'],
+  5: ['left-3', 'left-2', 'top', 'right-2', 'right-3'],
+  6: ['left-3', 'left-2', 'top-left', 'top-right', 'right-2', 'right-3'],
+  7: ['left-4', 'left-3', 'left-2', 'top', 'right-2', 'right-3', 'right-4'],
+  8: ['left-4', 'left-3', 'left-2', 'top-left', 'top-right', 'right-2', 'right-3', 'right-4'],
+  9: ['bottom', 'left-4', 'left-3', 'left-2', 'top-left', 'top-right', 'right-2', 'right-3', 'right-4'],
+};
+
+const seatStatus: Record<Exclude<Player['status'], 'ready'>, string> = {
+  'needs-chips': 'Needs chips', 'sitting-out': 'Sitting out',
+  'waiting-for-blind': 'Waiting for big blind', leaving: 'Cashing out',
+};
+
+export function playerName(view: SeatedView, id: string): string {
+  return view.players.find((player) => player.id === id)?.nickname
+    ?? view.ledger.balances.find((balance) => balance.playerId === id)?.nickname ?? 'Player';
+}
+
+export function Clock({ view }: { view: SeatedView }) {
+  const { hand, clock } = view;
+  if (clock.remainingMs === null) return null;
+  return <TurnClock key={`${hand?.id}:${hand?.version}:${clock.deadline}`}
+    remainingMs={clock.remainingMs} turnSeconds={clock.turnSeconds} paused={clock.paused} />;
+}
+
+function Seat({ player, view, precision, slot }: { player: Player; view: SeatedView; precision: number; slot: string }) {
+  const { hand } = view;
+  const own = player.id === view.viewerId;
+  const current = hand?.players.find((entry) => entry.id === player.id);
+  const complete = hand?.street === 'complete';
+  const acting = hand?.actor === player.id;
+  const won = hand?.payouts[player.id] ?? 0;
+
+  const marks: [string, string][] = [];
+  if (current && hand?.positions.button === current.seat) marks.push(['D', 'Dealer']);
+  if (current && hand?.positions.smallBlind === current.seat) marks.push(['SB', 'Small blind']);
+  if (current && hand?.positions.bigBlind === current.seat) marks.push(['BB', 'Big blind']);
+
+  let status = '';
+  if (player.buyInRequested) status = 'Buy-in pending';
+  else if (player.status !== 'ready') status = seatStatus[player.status];
+  else if (current?.stack === 0 && !current.folded && !complete) status = 'All in';
+  else if (current?.folded && own) status = 'Folded';
+
+  const stack = chips(player.stack, precision);
+  const winnings = chips(won, precision);
+  const showCards = current && (current.cards.length > 0 || (!current.folded && !complete));
+  const classes = ['seat', slot, own && 'own', acting && 'acting', current?.folded && 'folded', won > 0 && 'winner'];
+
+  return (
+    <section className={classes.filter(Boolean).join(' ')} aria-label={own ? 'Your seat' : `Seat ${player.seat + 1}: ${player.nickname}`}>
+      {marks.length > 0 && <div className="marks">
+        {marks.map(([short, name]) => (
+          <span key={short} className={`mark${short === 'D' ? ' dealer' : ''}`} role="img" aria-label={name} title={name}>{short}</span>
+        ))}
+      </div>}
+      <div className="seat-name"><strong title={player.nickname}>{player.nickname}</strong>{acting && !own && <Clock view={view} />}</div>
+      {status && player.stack === 0 ? <div className="seat-status">{status}</div>
+        : <div className={`seat-stack${stack.length > 9 ? ' full-row' : stack.length > 6 ? ' long' : ''}`}>{stack}</div>}
+      <div className="seat-cards">
+        {showCards && (
+          <div className="cards" role="group" aria-label={current.cards.length ? 'Hole cards' : 'Hidden hole cards'}>
+            {current.cards.length ? current.cards.map((card) => <Card key={card} card={card} />) : <><Card hidden /><Card hidden /></>}
+          </div>
+        )}
+        {current?.folded && !own && <span className="seat-folded">Folded</span>}
+      </div>
+      {status && player.stack > 0 && <div className="seat-status extra">{status}</div>}
+      {current && current.streetBet > 0 && <div className="wager"><span className="visually-hidden">Bet </span>{chips(current.streetBet, precision)}</div>}
+      {won > 0 && <div className={`wager won${winnings.length > 6 ? ' long' : ''}`}><span className="visually-hidden">Won </span>+{winnings}</div>}
+    </section>
+  );
+}
+
+const streetNames: Record<Hand['street'], string> = {
+  preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River', complete: 'Complete',
+};
+
+function Board({ view, precision }: { view: SeatedView; precision: number }) {
+  const { hand, lastTimeout } = view;
+  const name = (id: string) => playerName(view, id);
+  const pot = hand?.pots.reduce((total, entry) => total + entry.amount, 0) ?? 0;
+
+  return (
+    <div className="board">
+      <div className="board-head">
+        <p className="board-street">{hand ? `Hand ${view.handNumber} · ${streetNames[hand.street]}` : 'Waiting to deal'}</p>
+        <p className="pot"><span>Pot</span> {chips(pot, precision)}</p>
+      </div>
+      <div className="cards" role="group" aria-label="Community cards">
+        {Array.from({ length: 5 }, (_, index) => {
+          const card = hand?.board[index];
+          return card ? <Card key={card} card={card} /> : <Card key={index} />;
+        })}
+      </div>
+      <div className={`outcome${hand?.actor ? ' turn-note' : ''}`} aria-live="polite">
+        {hand?.actor && (hand.actor === view.viewerId ? 'Your turn' : `${name(hand.actor)} to act`)}
+        {hand?.street === 'complete' && Object.entries(hand.payouts).map(([id, amount]) => (
+          <div key={id}>{name(id)} wins {chips(amount, precision)}</div>
+        ))}
+      </div>
+      {lastTimeout && <p className="board-note" role="status">
+        {name(lastTimeout.playerId)} ran out of time and {lastTimeout.action === 'check' ? 'checked' : 'folded'}.
+      </p>}
+      {hand?.showdown && hand.pots.length > 1 && (
+        <ul className="board-note">
+          {hand.pots.map(({ amount, winners }, index) => (
+            <li key={index}>
+              {index === 0 ? 'Main pot' : `Side pot ${index}`} · {chips(amount, precision)} · {winners.map(name).join(', ')}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function Table({ view, precision, empty }: { view: SeatedView; precision: number; empty: ReactNode }) {
+  const own = view.players.find((player) => player.id === view.viewerId);
+  const opponents = clockwise(view.players, own?.seat ?? 8).filter((player) => player !== own);
+
+  return (
+    <section className={`table seats-${opponents.length}`} aria-label="Poker table">
+      {opponents.map((player, index) => (
+        <Seat key={player.id} player={player} view={view} precision={precision} slot={slots[opponents.length]![index]!} />
+      ))}
+      {opponents.length === 0 && !view.hand ? <div className="board">{empty}</div> : <Board view={view} precision={precision} />}
+      {own && <Seat player={own} view={view} precision={precision} slot="bottom" />}
+    </section>
+  );
+}

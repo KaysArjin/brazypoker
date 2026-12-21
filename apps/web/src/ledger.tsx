@@ -5,16 +5,15 @@ const entryNames: Record<LedgerEntry['type'], string> = {
   'buy-in': 'Buy-in', rebuy: 'Rebuy', 'cash-out': 'Cash-out',
 };
 
-export function Ledger({ ledger, precision, ended }: {
-  ledger: Extract<RoomView, { status: 'admitted' }>['ledger']; precision: number; ended: boolean;
+export function Ledger({ ledger, precision }: {
+  ledger: Extract<RoomView, { status: 'admitted' }>['ledger']; precision: number;
 }) {
   const { balances, entries } = ledger;
   const pending = balances.some((balance) => balance.profitLoss === null);
   const names = new Map(balances.map(({ playerId, nickname }) => [playerId, nickname]));
 
   return (
-    <details className="panel ledger" open={ended || undefined}>
-      <summary>{ended ? 'Final session ledger' : 'Session ledger'}</summary>
+    <div className="ledger">
       {balances.length === 0 ? <p className="muted">No buy-ins yet.</p> : (
         <>
           {pending && <p className="muted">Profit and loss updates after the hand.</p>}
@@ -51,6 +50,6 @@ export function Ledger({ ledger, precision, ended }: {
           </details>
         </>
       )}
-    </details>
+    </div>
   );
 }
