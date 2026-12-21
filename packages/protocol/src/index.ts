@@ -82,6 +82,7 @@ export type RoomView =
       canDeal: boolean;
       canTakeSeat: boolean;
       settings: TableSettings;
+      buyInRange: { min: number; max: number };
       denominationLocked: boolean;
       ended: boolean;
       clock: { turnSeconds: number; deadline: number | null; paused: boolean; recovered: boolean; remainingMs: number | null };

@@ -84,6 +84,10 @@ describe('room seats and ledger', () => {
     }
     expect(commandFrom({ type: 'request-buy-in', requestId: 'ok', expectedVersion: 0, amount: 750 })).toMatchObject({ amount: 750 });
     expect(() => send(room, guest, { type: 'request-buy-in', amount: 9 })).toThrow('must cover');
+    expect(view(room, guest).buyInRange).toEqual({ min: 10, max: 10_000 });
+    for (const player of [host, guest]) {
+      expect(() => send(room, player, { type: 'request-buy-in', amount: 10_001 })).toThrow('cannot exceed 10 times');
+    }
 
     send(room, guest, { type: 'request-buy-in', amount: 750 });
     expect(view(room, host).buyInRequests).toEqual([{ id: guest, nickname: 'Guest', amount: 750 }]);
@@ -102,6 +106,21 @@ describe('room seats and ledger', () => {
     expect(view(room, host).ledger.entries.at(-1)).toMatchObject({ type: 'rebuy', playerId: guest, amount: 4000 });
     const { balances } = view(room, host).ledger;
     expect(balances.reduce((total, row) => total + row.profitLoss!, 0)).toBe(0);
+  });
+
+  it('moves the buy-in limit with the default and keeps a pending amount', () => {
+    const { room, token } = Room.create('Host');
+    const host = room.authenticate(token)!;
+    const guest = guestSeat(room, host, 'Guest');
+    const { settings } = view(room, host);
+    send(room, guest, { type: 'request-buy-in', amount: 10_000 });
+    send(room, host, { type: 'update-settings', settings: { ...settings, buyIn: 500 } });
+    expect(() => send(room, host, { type: 'request-buy-in', amount: 5001 })).toThrow('cannot exceed');
+    send(room, host, { type: 'approve-buy-in', playerId: guest });
+    send(room, host, { type: 'request-buy-in', amount: 5000 });
+    expect(view(room, host).players.map(({ stack }) => stack)).toEqual([5000, 10_000]);
+    send(room, host, { type: 'update-settings', settings: { ...settings, buyIn: 1_000_000_000 } });
+    expect(view(room, host).buyInRange.max).toBe(1_000_000_000);
   });
 
   it('applies edited stakes on the next deal and rejects invalid wire amounts', () => {

@@ -65,13 +65,11 @@ export function HostRequests({ view, precision, disabled, betweenHands, send }: 
 }
 
 function BuyInForm({ view, precision, disabled, betweenHands, send }: RoomControlsProps) {
-  const { buyIn, bigBlind, ante } = view.settings;
+  const { min, max } = view.buyInRange;
   const [draft, setDraft] = useState<string | null>(null);
   const hintId = useId();
   // Follow the table default until the player types an amount of their own.
-  const value = draft ?? formatAmount(buyIn, precision);
-  const min = bigBlind + ante;
-  const max = 1_000_000_000;
+  const value = draft ?? formatAmount(view.settings.buyIn, precision);
   let amount = 0;
   try { amount = parseAmount(value.trim(), precision); } catch { /* Disable the button for incomplete amounts. */ }
   const valid = amount >= min && amount <= max;

@@ -82,7 +82,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
         <input id="turn-seconds" name="turn-seconds" type="number" inputMode="numeric" autoComplete="off" min={5} max={180} step={1} value={turnSeconds} required
           disabled={disabled} onChange={(event) => setTurnSeconds(event.target.value)} />
       </div>}
-      <p className="muted">Blinds, antes, and the turn timer apply on the next deal. Players can change the default buy-in when they request chips. Pending buy-ins keep their requested amount.</p>
+      <p className="muted">Blinds, antes, and the turn timer apply on the next deal. Players can request a different buy-in, up to 10 times the default. Pending buy-ins keep their requested amount.</p>
       <button disabled={disabled}>Save settings</button>
       {error && <p className="error" role="alert">{error}</p>}
     </form>

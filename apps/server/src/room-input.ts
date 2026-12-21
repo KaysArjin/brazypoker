@@ -46,8 +46,10 @@ function actionFrom(value: unknown): Action {
   throw new RoomError('Invalid poker action.');
 }
 
+export const maxChipAmount = 1_000_000_000;
+
 function chipAmount(value: unknown, label: string, minimum = 1): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > 1_000_000_000) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > maxChipAmount) {
     throw new RoomError(`${label} is out of range.`);
   }
   return value;

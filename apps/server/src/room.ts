@@ -5,9 +5,10 @@ import {
 } from '@brazypoker/engine';
 import type { HistoryResult, LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
 import { completedHand, historyForViewer, historyLimit, historyPageSize, recordAction, type SavedHistory } from './hand-history.js';
-import { RoomError } from './room-input.js';
+import { maxChipAmount, RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
+const maxBuyInMultiple = 10;
 const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0 };
 const seatLimit = 9;
 const memberLimit = 64;
@@ -240,7 +241,7 @@ export class Room {
       ledger: { balances: this.#balances(active), entries: [...this.#ledger] },
       seatLimit, canDeal: isHost && this.#planDeal() !== null,
       canTakeSeat: !this.#ended && member.seat === null && this.#hasUnreservedSeat(),
-      settings: { ...this.#settings }, denominationLocked: this.#denominationLocked(), handNumber: this.#handNumber,
+      settings: { ...this.#settings }, buyInRange: this.#buyInRange(), denominationLocked: this.#denominationLocked(), handNumber: this.#handNumber,
       ended: this.#ended,
       clock: {
         turnSeconds: active ? this.#handTurnSeconds : this.#settings.turnSeconds,
@@ -412,11 +413,18 @@ export class Room {
     }
   }
 
+  #buyInRange(): { min: number; max: number } {
+    const { bigBlind, ante, buyIn } = this.#settings;
+    return { min: bigBlind + ante, max: Math.min(buyIn * maxBuyInMultiple, maxChipAmount) };
+  }
+
   #requestBuyIn(member: Member, amount: number): void {
     this.#requireSeat(member);
     if (member.stack > 0) throw new RoomError('You already have chips at the table.', 409);
     if (member.buyInRequest !== null) throw new RoomError('Your buy-in is already pending.', 409);
-    if (amount < this.#settings.bigBlind + this.#settings.ante) throw new RoomError('The buy-in must cover the big blind and ante.');
+    const { min, max } = this.#buyInRange();
+    if (amount < min) throw new RoomError('The buy-in must cover the big blind and ante.');
+    if (amount > max) throw new RoomError(`The buy-in cannot exceed ${maxBuyInMultiple} times the default.`);
     if (member === this.#host && !this.#activeHand()) this.#fund(member, amount);
     else member.buyInRequest = amount;
   }
