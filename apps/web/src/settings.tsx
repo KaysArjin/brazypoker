@@ -28,6 +28,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
   const [turnSeconds, setTurnSeconds] = useState(String(settings.turnSeconds || 30));
   const [autoDeal, setAutoDeal] = useState(settings.autoDeal);
   const [bountyEnabled, setBountyEnabled] = useState(settings.sevenDeuceBounty > 0);
+  const [maxRuns, setMaxRuns] = useState(settings.maxRuns);
   const [error, setError] = useState('');
 
   let defaultBounty = '';
@@ -58,7 +59,7 @@ export function SettingsForm({ settings, locked, disabled, send }: {
         type: 'update-settings', settings: {
           precision, smallBlind: parseAmount(draft.smallBlind, precision), bigBlind: parseAmount(draft.bigBlind, precision),
           ante: parseAmount(draft.ante, precision), buyIn: parseAmount(draft.buyIn, precision),
-          autoDeal, sevenDeuceBounty: bountyEnabled ? parseAmount(bounty, precision) : 0,
+          autoDeal, maxRuns, sevenDeuceBounty: bountyEnabled ? parseAmount(bounty, precision) : 0,
           turnSeconds: timerEnabled ? Number(turnSeconds) : 0,
         },
       });
@@ -108,6 +109,21 @@ export function SettingsForm({ settings, locked, disabled, send }: {
             disabled={disabled} maxLength={14} aria-describedby="bounty-rule" onChange={(event) => setDraft({ ...draft, bounty: event.target.value })} />
         </div>
         <p id="bounty-rule" className="muted">Win with a seven and a two, and everyone else dealt in pays you. If everyone folds, show your cards to collect.</p>
+      </>}
+      <label className="check-label">
+        <input type="checkbox" name="run-it" checked={maxRuns > 1} disabled={disabled} onChange={(event) => setMaxRuns(event.target.checked ? 2 : 1)} />
+        Run it twice
+      </label>
+      {maxRuns > 1 && <>
+        <div className="turn-seconds">
+          <label htmlFor="max-runs">Players can choose</label>
+          <select id="max-runs" name="max-runs" value={maxRuns} disabled={disabled} aria-describedby="run-rule"
+            onChange={(event) => setMaxRuns(event.target.value === '3' ? 3 : 2)}>
+            <option value={2}>Up to twice</option>
+            <option value={3}>Up to three times</option>
+          </select>
+        </div>
+        <p id="run-rule" className="muted">When everyone is all in before the river, the players in the hand choose how many boards to deal. The lowest choice is used, and each board wins an equal share of the pot.</p>
       </>}
       <p className="muted">Blinds, antes, the turn timer, and any custom rules apply on the next deal. Players can request a different buy-in, up to 10 times the default. Pending buy-ins keep their requested amount.</p>
       <button disabled={disabled}>Save settings</button>

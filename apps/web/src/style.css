@@ -299,6 +299,16 @@ main { display: grid; align-items: center; min-width: 0; }
 .rabbit { display: flex; gap: .25rem; min-height: 0; padding: .25rem; margin: -.25rem; background: none; border: 0; border-radius: .5rem; }
 .rabbit .card-back { opacity: .6; }
 .rabbit.shown .card { outline: 2px dashed var(--gold); outline-offset: 1px; }
+/* Boards after an all-in run more than once, smaller so the table keeps its height. */
+.runs { --run-card: calc(var(--card) * .7); display: grid; gap: .25rem; }
+.runs-3 { --run-card: calc(var(--card) * .56); gap: .2rem; }
+.run { --card: var(--run-card); position: relative; }
+.run-number { position: absolute; right: calc(100% + .4rem); top: 50%; translate: 0 -50%; font-size: .75rem; font-weight: 650; color: #cbd9d1; }
+.run-winner { position: absolute; left: calc(100% + .45rem); top: 50%; translate: 0 -50%; max-width: 6.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; font-weight: 650; color: var(--gold); text-align: left; }
+/* Several boards usually mean several winners. One line keeps the table from growing. */
+.board:has(.runs) .outcome div { display: inline-block; margin-inline: .35rem; }
+/* Cards every board shares are dealt once, on the first. */
+.run .shared .card-face { opacity: .45; }
 .card-empty { border: 1px dashed #7fa093; }
 .card-back { background: #8d3437; border: 2px solid #f0ece3; }
 .seat .cards { --card: 1.35rem; gap: .12rem; }
@@ -424,6 +434,7 @@ summary { min-height: 2.75rem; display: list-item; align-content: center; cursor
 
 .history-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
 .history-body .cards { --card: 1.9rem; }
+.history-run { display: grid; gap: .3rem; margin-bottom: .5rem; }
 .history-hand { border-bottom: 1px solid var(--line); }
 .history-hand > .history-body { padding-block: .25rem 1rem; }
 .history-hand summary span { margin-left: .65rem; overflow-wrap: anywhere; }
@@ -553,6 +564,11 @@ summary { min-height: 2.75rem; display: list-item; align-content: center; cursor
   .board { gap: .1rem; }
   .board-note { line-height: 1.2; }
   .outcome div, .board-note li { display: inline-block; margin-inline: .4rem; }
+  /* Side by side, so extra boards make the middle of the table shorter rather than taller. */
+  .runs { grid-auto-flow: column; column-gap: 1.1rem; padding-left: .8rem; --run-card: 1.6rem; }
+  .runs-3 { --run-card: 1.4rem; }
+  .run { gap: .15rem; flex-wrap: wrap; justify-content: center; width: calc(5 * var(--card) + .6rem); }
+  .run-winner { position: static; translate: none; flex-basis: 100%; max-width: 100%; text-align: center; font-size: .6875rem; line-height: 1.1; }
   .pot { font-size: 1.1rem; line-height: 1.1; }
   .board-street { line-height: 1.2; }
   .dock { padding-block: .35rem; }

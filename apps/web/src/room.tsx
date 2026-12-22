@@ -12,6 +12,7 @@ import { useReveal } from './reveal';
 import { useRoom } from './room-connection';
 import { SettingsForm } from './settings';
 import { playerName, Table, type SeatedView } from './table';
+import { TurnClock } from './turn-clock';
 
 type PanelName = 'invite' | 'ledger' | 'history' | 'options';
 
@@ -20,6 +21,9 @@ const panelTitles: Record<PanelName, string> = {
 };
 
 const showWindowMs = 5000;
+// The server gives players this long to choose how many boards to deal.
+const runChoiceSeconds = 10;
+const runNames = ['Once', 'Twice', 'Three times'];
 
 /** Gives a winner whose opponents folded time to show a 7-2 before the host deals and ends the chance. */
 function useShowWindow(handId: string | null): boolean {
@@ -44,8 +48,19 @@ function NextHand({ remainingMs }: { remainingMs: number }) {
   return <span role="timer" className="next-hand">{seconds > 0 ? `Next hand in ${seconds}` : 'Dealing'}</span>;
 }
 
+function runChoiceMessage(view: SeatedView, waiting: string[], choice: number | null): ReactNode {
+  const { hand, clock } = view;
+  const timer = clock.remainingMs !== null && <TurnClock key={`${hand?.id}:${clock.deadline}`}
+    remainingMs={clock.remainingMs} turnSeconds={runChoiceSeconds} paused={clock.paused} />;
+  if (waiting.includes(view.viewerId)) return <>Run it how many times? {timer}</>;
+  const others = waiting.map((id) => playerName(view, id)).join(', ');
+  return <>{choice !== null && `You chose ${runNames[choice - 1]!.toLowerCase()}. `}Waiting for {others} to choose {timer}</>;
+}
+
 function dockMessage(view: SeatedView, betweenHands: boolean, holdingDeal: boolean): ReactNode {
   const own = view.players.find((player) => player.id === view.viewerId);
+  const runout = view.hand?.runout;
+  if (!betweenHands && runout && runout.count === null) return runChoiceMessage(view, runout.waiting, runout.choice);
   if (own?.status === 'leaving') return 'Your seat will be released after this hand.';
   if (own?.buyInRequested) return 'Buy-in pending. Waiting for the host.';
   if (!own) return view.canTakeSeat ? 'You are watching.' : 'Waiting for an open seat.';
@@ -66,7 +81,9 @@ export function PokerRoom({ roomId }: { roomId: string }) {
   const [panel, setPanel] = useState<PanelName | null>(null);
   const admitted = view?.status === 'admitted' ? view : null;
   const ended = admitted?.ended ?? false;
-  const yourTurn = admitted?.hand != null && admitted.hand.actor === admitted.viewerId;
+  const runout = admitted?.hand?.street !== 'complete' ? admitted?.hand?.runout : null;
+  const choosing = runout?.count === null && runout.waiting.includes(admitted!.viewerId) ? runout : null;
+  const yourTurn = admitted?.hand != null && (admitted.hand.actor === admitted.viewerId || choosing !== null);
 
   const reveal = useReveal(admitted ? admitted.hand : undefined, admitted?.bounty.result != null);
 
@@ -164,13 +181,17 @@ export function PokerRoom({ roomId }: { roomId: string }) {
 
       {!ended && <section className={`dock${inHand || reveal.hidingResult ? ' in-hand' : ''}`} aria-label="Controls">
         {error && <p className="error" role="alert">{error}</p>}
-        {yourTurn && hand ? (
+        {yourTurn && hand && !choosing ? (
           <Betting key={`${hand.id}:${hand.version}:${precision}`} view={view} hand={hand} precision={precision} disabled={disabled || paused} send={controls.send} />
         ) : (
           <div className="dock-row">
             <p>{reveal.hidingResult ? 'Showdown' : dockMessage(view, betweenHands, holdingDeal)}</p>
             <div className="button-row">
               {!reveal.hidingResult && <SeatPrompt {...controls} />}
+              {choosing && hand && runNames.slice(0, choosing.limit).map((label, index) => (
+                <button key={label} className={index === 0 ? 'secondary run-choice' : 'run-choice'} disabled={disabled || paused}
+                  onClick={() => controls.send({ type: 'choose-runs', handId: hand.id, count: index + 1 })}>{label}</button>
+              ))}
               {bounty.claim !== null && <button className="claim" disabled={disabled} onClick={() => controls.send({ type: 'claim-bounty' })}>Show 7-2 · Collect {chips(bounty.claim, precision)}</button>}
               {hosting && betweenHands && <button className={bounty.claim === null ? undefined : 'secondary'} disabled={disabled || !view.canDeal || holdingDeal} onClick={() => controls.send({ type: 'deal' })}>{view.nextDealMs !== null ? 'Deal now' : hand ? 'Deal next hand' : 'Deal hand'}</button>}
             </div>

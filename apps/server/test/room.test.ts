@@ -487,3 +487,96 @@ describe('room seats and ledger', () => {
     expect(hands[0]?.players.find(({ id }) => id === guest)?.cards).toHaveLength(2);
   });
 });
+
+describe('running it more than once', () => {
+  beforeEach(() => shuffle.mockReset().mockImplementation(createDeck));
+  afterEach(() => vi.useRealTimers());
+
+  // Heads-up deals the guest first. The guest's kings win the first board and the host's aces the second.
+  const kingsThenAces = 'Kh Ah Kd Ad 2c Ks 3d 8s 2d 9h 7h Jc 2h 3c 4h Td 2s 6d 7c Qh';
+
+  function allInTable(maxRuns: 1 | 2 | 3, deck = kingsThenAces, bounty = 0) {
+    const { room, host, players } = table(2);
+    send(room, host, { type: 'update-settings', settings: { ...view(room, host).settings, maxRuns, sevenDeuceBounty: bounty } });
+    shuffle.mockReturnValue(riggedDeck(deck));
+    send(room, host, { type: 'deal' });
+    act(room, host, { type: 'all-in' });
+    act(room, host, { type: 'call' });
+    return { room, host, guest: players[1]! };
+  }
+  const choose = (room: Room, player: string, count: number) =>
+    send(room, player, { type: 'choose-runs', handId: view(room, player).hand!.id, count });
+
+  it('asks the players, deals the agreed boards and records them', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1000);
+    const { room, host, guest } = allInTable(2);
+    const waiting = view(room, guest);
+    expect(waiting.hand?.runout).toMatchObject({ limit: 2, count: null, waiting: [guest, host], choice: null });
+    expect(waiting.hand?.players.find(({ id }) => id === host)?.cards).toEqual(['Ah', 'Ad']);
+    expect(waiting.clock.deadline).toBe(11_000);
+    expect(() => act(room, host, { type: 'fold' })).toThrow();
+    vi.setSystemTime(5000);
+    choose(room, host, 2);
+    expect(view(room, host).clock.deadline).toBe(11_000);
+    expect(() => choose(room, host, 2)).toThrow('no choice');
+    choose(room, guest, 2);
+    const done = view(room, guest);
+    expect(done.hand?.street).toBe('complete');
+    expect(done.hand?.runout?.runs.map(({ board }) => board.length)).toEqual([5, 5]);
+    expect(done.players.map(({ stack }) => stack)).toEqual([1000, 1000]);
+    expect(done.clock.deadline).toBeNull();
+    expect(room.lastHand).toMatchObject({ showdown: true, boards: 2 });
+    const record = room.readHistory(guest, null).hands[0]!;
+    expect(record.runs?.map(({ pots }) => pots[0]!.winners)).toEqual([[guest], [host]]);
+  });
+
+  it('deals once when time runs out, and resumes the choice after a restart', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1000);
+    const { room, host, guest } = allInTable(3);
+    choose(room, guest, 3);
+    vi.setSystemTime(4000);
+    const restored = Room.recover(room.snapshot());
+    expect(view(restored, host).clock).toMatchObject({ paused: true, remainingMs: 7000 });
+    expect(() => choose(restored, host, 3)).toThrow('paused');
+    vi.setSystemTime(50_000);
+    send(restored, host, { type: 'resume' });
+    expect(restored.turnDeadline).toBe(57_000);
+    expect(restored.expireTurn(56_999)).toBe(false);
+    expect(restored.expireTurn(57_000)).toBe(true);
+    const done = view(restored, host);
+    expect(done.hand?.runout).toMatchObject({ count: 1, runs: [] });
+    expect(done.players.map(({ stack }) => stack)).toEqual([0, 2000]);
+    expect(done.lastTimeout).toBeNull();
+  });
+
+  it('pays the 7-2 bounty for the share of boards it wins', () => {
+    const { room, host, guest } = allInTable(2, '7h Ah 2h Ad 3s 7c 7d 2c 2d 9h 5s Jc 8h 3c 4h Td 8d 6d 8c Qh', 20);
+    choose(room, guest, 2);
+    choose(room, host, 2);
+    const done = view(room, host);
+    expect(done.bounty.result).toEqual({ winners: [guest], paid: { [host]: 10 }, collected: { [guest]: 10 } });
+    expect(done.players.map(({ stack }) => stack)).toEqual([990, 1010]);
+  });
+
+  it('keeps the choice off by default and accepts older settings, commands and saved hands', () => {
+    const { room, host } = allInTable(1);
+    expect(view(room, host).hand).toMatchObject({ street: 'complete', runout: null });
+    const { settings } = view(room, host);
+    const { maxRuns: _, ...older } = settings;
+    const message = { type: 'update-settings', requestId: 'old', expectedVersion: 0 };
+    expect(commandFrom({ ...message, settings: older })).toMatchObject({ settings: { maxRuns: 1 } });
+    expect(() => commandFrom({ ...message, settings: { ...settings, maxRuns: 4 } })).toThrow('three times');
+    expect(() => commandFrom({ type: 'choose-runs', requestId: 'r', expectedVersion: 0, handId: 'h', count: 2.5 })).toThrow('three times');
+
+    const fresh = table(2);
+    send(fresh.room, fresh.host, { type: 'deal' });
+    const saved = fresh.room.snapshot();
+    const { runLimit: __, runChoices: ___, runCount: ____, runs: _____, ...hand } = saved.hand!;
+    const restored = Room.recover({ ...saved, hand: hand as typeof saved.hand, settings: older as typeof settings });
+    send(restored, fresh.host, { type: 'resume' });
+    foldToWinner(restored, fresh.host);
+    expect(view(restored, fresh.host).hand).toMatchObject({ street: 'complete', runout: null });
+  });
+});

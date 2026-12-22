@@ -20,6 +20,8 @@ const foldPauseMs = 5000;
 // Leaves time for an all-in board to turn over before players read the result.
 const showdownPauseMs = 8000;
 const bountyPauseMs = 4000;
+// Each extra board turns over after the first.
+const extraBoardPauseMs = 3000;
 let stopping = false;
 const admissions = new RateLimit(60, 60_000);
 const connections = new RateLimit(120, 60_000);
@@ -170,11 +172,11 @@ function scheduleDeal(room: Room): boolean {
     clearTimeout(existing?.handle);
     return deals.delete(roomId);
   }
-  const { id: handId, showdown, bountyShown } = hand;
+  const { id: handId, showdown, boards, bountyShown } = hand;
   const sameHand = existing?.handId === handId;
   if (sameHand && existing.bountyShown === bountyShown) return false;
   const now = Date.now();
-  const at = sameHand ? Math.max(existing.at, now + bountyPauseMs) : now + (showdown ? showdownPauseMs : foldPauseMs);
+  const at = sameHand ? Math.max(existing.at, now + bountyPauseMs) : now + (showdown ? showdownPauseMs + (boards - 1) * extraBoardPauseMs : foldPauseMs);
   clearTimeout(existing?.handle);
   startDealTimer(roomId, { handId, bountyShown, at });
   return true;

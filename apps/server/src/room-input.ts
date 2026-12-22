@@ -71,13 +71,15 @@ function settingsFrom(input: unknown): TableSettings {
   const sevenDeuceBounty = settings.sevenDeuceBounty === undefined ? 0 : chipAmount(settings.sevenDeuceBounty, '7-2 bounty', 0);
   const { autoDeal = true } = settings;
   if (typeof autoDeal !== 'boolean') throw new RoomError('Invalid dealing preference.');
+  const { maxRuns = 1 } = settings;
+  if (maxRuns !== 1 && maxRuns !== 2 && maxRuns !== 3) throw new RoomError('Boards can be dealt once, twice or three times.');
   if (smallBlind > bigBlind) throw new RoomError('The small blind cannot exceed the big blind.');
   if (buyIn < bigBlind + ante) throw new RoomError('The buy-in must cover the big blind and ante.');
-  return { smallBlind, bigBlind, ante, buyIn, precision, turnSeconds, sevenDeuceBounty, autoDeal };
+  return { smallBlind, bigBlind, ante, buyIn, precision, turnSeconds, sevenDeuceBounty, autoDeal, maxRuns };
 }
 
 export function commandFrom(input: unknown): RoomCommand {
-  const { type, requestId, expectedVersion, guestId, playerId, handId, action, sitOut, settings, amount } = fields(input);
+  const { type, requestId, expectedVersion, guestId, playerId, handId, action, sitOut, settings, amount, count } = fields(input);
   if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
     throw new RoomError('Invalid table version.');
   }
@@ -106,6 +108,9 @@ export function commandFrom(input: unknown): RoomCommand {
       return { ...metadata, type };
     case 'act':
       return { ...metadata, type, handId: identifier(handId), action: actionFrom(action) };
+    case 'choose-runs':
+      if (count !== 1 && count !== 2 && count !== 3) throw new RoomError('Choose once, twice or three times.');
+      return { ...metadata, type, handId: identifier(handId), count };
     default:
       throw new RoomError('Unknown table command.');
   }

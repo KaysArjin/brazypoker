@@ -1,4 +1,4 @@
-import type { Action, BountyResult, Card, Pot, Street, playerView } from '@brazypoker/engine';
+import type { Action, BountyResult, Card, Pot, Run, Street, playerView } from '@brazypoker/engine';
 
 export interface Player {
   id: string;
@@ -22,6 +22,8 @@ export interface TableSettings {
   sevenDeuceBounty: number;
   /** Deal the next hand after a short pause. The host always deals the first one. */
   autoDeal: boolean;
+  /** Most boards players may agree to deal after an all-in. One turns the choice off. */
+  maxRuns: 1 | 2 | 3;
 }
 
 export interface LedgerEntry {
@@ -67,6 +69,8 @@ export interface HistoryHand {
   payouts: Record<string, number>;
   refunds: Record<string, number>;
   bounty?: BountyResult;
+  /** Every board, when the hand was run more than once. */
+  runs?: Run[];
 }
 
 export type HistoryResult = { ok: true; hands: HistoryHand[]; nextBefore: number | null } | { ok: false; error: string };
@@ -113,7 +117,8 @@ export type RoomOperation =
   | { type: 'update-settings'; settings: TableSettings }
   | { type: 'pause' | 'resume' | 'end-session' }
   | { type: 'deal' }
-  | { type: 'act'; handId: string; action: Action };
+  | { type: 'act'; handId: string; action: Action }
+  | { type: 'choose-runs'; handId: string; count: number };
 
 export type RoomCommand = RoomOperation & { requestId: string; expectedVersion: number };
 export type CommandResult = { ok: true } | { ok: false; error: string };

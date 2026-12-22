@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
-  applyAction, assertHandInvariants, clockwise, createHand, firstPositions, legalActions, nextPositions, playerView, settleBounty, sevenDeuceWinners, undealtBoard,
+  applyAction, assertHandInvariants, chooseRuns, choosingRuns, clockwise, closeRunChoice, createHand, firstPositions, legalActions, nextPositions, playerView,
+  settleBoardBounties, settleBounty, sevenDeuceBoards, undealtBoard,
   type Action, type BountyResult, type Card, type HandState, type Positions, type SeatedPlayer,
 } from '@brazypoker/engine';
 import type { HistoryResult, LedgerBalance, LedgerEntry, Player, RoomCommand, RoomView, TableSettings } from '@brazypoker/protocol';
@@ -9,7 +10,11 @@ import { maxChipAmount, RoomError } from './room-input.js';
 import { createShuffledDeck } from './shuffle.js';
 
 const maxBuyInMultiple = 10;
-const defaultSettings: TableSettings = { smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0, sevenDeuceBounty: 0, autoDeal: true };
+const defaultSettings: TableSettings = {
+  smallBlind: 5, bigBlind: 10, ante: 0, buyIn: 1000, precision: 0, turnSeconds: 0, sevenDeuceBounty: 0, autoDeal: true, maxRuns: 1,
+};
+/** Time the players in an all-in have to choose how many boards to deal. */
+export const runChoiceMs = 10_000;
 const seatLimit = 9;
 const memberLimit = 64;
 const rememberedCommands = 256;
@@ -94,7 +99,8 @@ export class Room {
     this.#accepted = new Map(state.accepted);
     this.#version = state.version;
     this.#handNumber = state.handNumber;
-    this.#hand = state.hand;
+    // Hands saved before boards could be run more than once never offered the choice.
+    this.#hand = state.hand && { runLimit: 1, runChoices: null, runCount: null, runs: [], ...state.hand as Partial<HandState> } as HandState;
     // Rooms saved before a setting existed use its default.
     this.#settings = { ...defaultSettings, ...state.settings };
     this.#ended = state.ended;
@@ -125,7 +131,7 @@ export class Room {
 
   static recover(state: RoomSnapshot): Room {
     const room = new Room(state);
-    if (state.hand) assertHandInvariants(state.hand);
+    if (room.#hand) assertHandInvariants(room.#hand);
     if (room.#activeHand() && !room.#recovered) {
       room.#paused = true;
       room.#recovered = true;
@@ -235,8 +241,10 @@ export class Room {
     this.#version++;
   }
 
-  get lastHand(): { id: string; showdown: boolean; bountyShown: boolean } | null {
-    return this.#hand && { id: this.#hand.id, showdown: this.#hand.showdown, bountyShown: this.#bounty.result !== null };
+  get lastHand(): { id: string; showdown: boolean; boards: number; bountyShown: boolean } | null {
+    return this.#hand && {
+      id: this.#hand.id, showdown: this.#hand.showdown, boards: Math.max(1, this.#hand.runs.length), bountyShown: this.#bounty.result !== null,
+    };
   }
 
   view(memberId: string, nextDealMs: number | null = null): RoomView | null {
@@ -282,7 +290,7 @@ export class Room {
       },
       bounty: {
         amount: active || result ? amount : this.#settings.sevenDeuceBounty, result,
-        claim: claimant === member.id && !this.#ended ? this.#bountyFor([claimant]).collected[claimant] ?? null : null,
+        claim: claimant === member.id && !this.#ended ? this.#bountyFor([[claimant]]).collected[claimant] ?? null : null,
       },
       lastTimeout: this.#lastTimeout,
       history: {
@@ -371,7 +379,7 @@ export class Room {
         break;
       case 'claim-bounty':
         if (this.#bounty.claimant !== member.id) throw new RoomError('There is no bounty to collect.', 409);
-        this.#payBounty([member.id]);
+        this.#payBounty([[member.id]]);
         break;
       case 'cash-out':
         this.#requireSeat(member);
@@ -399,6 +407,12 @@ export class Room {
         if (!this.#hand || this.#hand.id !== command.handId) throw new RoomError('That hand has ended.', 409);
         this.#act(this.#hand, member.id, command.action, now);
         this.#lastTimeout = null;
+        break;
+      case 'choose-runs':
+        if (this.#paused) throw new RoomError('The table is paused.', 409);
+        if (!this.#hand || this.#hand.id !== command.handId) throw new RoomError('That hand has ended.', 409);
+        if (this.#deadline !== null && now >= this.#deadline) throw new RoomError('Time to choose has run out.', 409);
+        this.#chooseRuns(this.#hand, member.id, command.count, now);
         break;
       case 'pause':
         this.#requireHost(member);
@@ -432,7 +446,13 @@ export class Room {
 
   expireTurn(now = Date.now()): boolean {
     const hand = this.#activeHand();
-    if (!hand?.actor || this.#deadline === null || now < this.#deadline) return false;
+    if (!hand || this.#deadline === null || now < this.#deadline) return false;
+    if (choosingRuns(hand)) {
+      this.#advance(closeRunChoice(hand), now);
+      this.#version++;
+      return true;
+    }
+    if (!hand.actor) return false;
     const type = legalActions(hand, hand.actor).check ? 'check' : 'fold';
     this.#act(hand, hand.actor, { type }, now, true);
     this.#lastTimeout = { playerId: hand.actor, action: type };
@@ -553,10 +573,10 @@ export class Room {
       throw new RoomError('At least two players need chips and must be ready to play.', 409);
     }
     const { players, positions } = plan;
-    const { smallBlind, bigBlind, ante, turnSeconds, sevenDeuceBounty } = this.#settings;
+    const { smallBlind, bigBlind, ante, turnSeconds, sevenDeuceBounty, maxRuns } = this.#settings;
     const hand = createHand({
       id: randomUUID(), players: players.map(({ id, seat, stack }) => ({ id, seat, stack })),
-      smallBlind, bigBlind, ante, deck: createShuffledDeck(), button: positions.button, positions,
+      smallBlind, bigBlind, ante, deck: createShuffledDeck(), button: positions.button, positions, runLimit: maxRuns,
     });
     for (const player of players) this.#members.get(player.id)!.entry = 'ready';
     this.#hand = hand;
@@ -578,23 +598,42 @@ export class Room {
       throw new RoomError(error instanceof Error ? error.message : 'Invalid action.');
     }
     this.#history.activeActions.push(recordAction(current, playerId, action, timedOut));
+    this.#advance(hand, now);
+  }
+
+  #chooseRuns(current: HandState, playerId: string, count: number, now: number): void {
+    let hand: HandState;
+    try {
+      hand = chooseRuns(current, playerId, count);
+    } catch (error) {
+      throw new RoomError(error instanceof Error ? error.message : 'Invalid choice.');
+    }
+    // Players who are still choosing keep the time they had.
+    if (choosingRuns(hand)) this.#hand = hand;
+    else this.#advance(hand, now);
+  }
+
+  #advance(hand: HandState, now: number): void {
     this.#hand = hand;
     if (hand.street === 'complete') this.#settle(hand, now);
     this.#startTurn(now);
   }
 
   #startTurn(now: number): void {
-    this.#deadline = this.#activeHand() && this.#handTurnSeconds > 0 ? now + this.#handTurnSeconds * 1000 : null;
+    const hand = this.#activeHand();
+    if (hand && choosingRuns(hand)) this.#deadline = now + runChoiceMs;
+    else this.#deadline = hand && this.#handTurnSeconds > 0 ? now + this.#handTurnSeconds * 1000 : null;
   }
 
-  #bountyFor(winners: string[]): BountyResult {
+  /** Each entry is a board's 7-2 winners. A hand dealt once has one board. */
+  #bountyFor(boards: string[][]): BountyResult {
     // Chips bought after the hand are not at risk, and a player who has cashed out has none left to pay.
     const players = this.#hand!.players.map(({ id, stack }) => ({ id, stack: Math.min(stack, this.#members.get(id)!.stack) }));
-    return settleBounty(this.#bounty.amount, winners, players);
+    return boards.length === 1 ? settleBounty(this.#bounty.amount, boards[0]!, players) : settleBoardBounties(this.#bounty.amount, boards, players);
   }
 
-  #payBounty(winners: string[]): void {
-    const result = this.#bountyFor(winners);
+  #payBounty(boards: string[][]): void {
+    const result = this.#bountyFor(boards);
     this.#bounty.result = result;
     this.#bounty.claimant = null;
     const record = this.#history.completed.at(-1)!;
@@ -611,9 +650,9 @@ export class Room {
     if (this.#history.completed.length > historyLimit) this.#history.completed.shift();
     this.#history.activeActions = [];
     for (const player of hand.players) this.#members.get(player.id)!.stack = player.stack;
-    const bountyWinners = this.#bounty.amount > 0 ? sevenDeuceWinners(hand) : [];
-    if (hand.showdown && bountyWinners.length > 0) this.#payBounty(bountyWinners);
-    else this.#bounty.claimant = bountyWinners[0] ?? null;
+    const boards = this.#bounty.amount > 0 ? sevenDeuceBoards(hand) : [];
+    if (hand.showdown && boards.some((winners) => winners.length > 0)) this.#payBounty(boards);
+    else this.#bounty.claimant = hand.showdown ? null : boards[0]?.[0] ?? null;
     // Queued cash-outs come last so a player who is leaving still pays or collects.
     for (const member of this.#members.values()) {
       if (member.leaving) this.#cashOut(member);

@@ -34,9 +34,14 @@ function HandRecord({ hand, viewerId, precision }: { hand: HistoryHand; viewerId
             month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
           })}</time></>}
         </p>
-        <section aria-label="Board">
-          <h3>Board</h3>
-          {hand.board.length > 0 ? <div className="cards">{hand.board.map((card) => <Card key={card} card={card} />)}</div>
+        <section aria-label={hand.runs ? 'Boards' : 'Board'}>
+          <h3>{hand.runs ? `Run ${hand.runs.length === 2 ? 'twice' : 'three times'}` : 'Board'}</h3>
+          {hand.runs ? hand.runs.map((run, index) => (
+            <div key={index} className="history-run">
+              <div className="cards" role="group" aria-label={`Board ${index + 1}`}>{run.board.map((card) => <Card key={card} card={card} />)}</div>
+              <p className="muted">Board {index + 1} · {[...new Set(run.pots.flatMap(({ winners }) => winners))].map(name).join(', ')}</p>
+            </div>
+          )) : hand.board.length > 0 ? <div className="cards">{hand.board.map((card) => <Card key={card} card={card} />)}</div>
             : <p className="muted">No community cards dealt.</p>}
         </section>
         <section aria-label="Players">

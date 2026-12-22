@@ -36,6 +36,7 @@ export function completedHand(
     })),
     actions: [...history.activeActions], fullActionLog: history.fullActionLog,
     pots: structuredClone(hand.pots), payouts: { ...hand.payouts }, refunds: { ...hand.refunds },
+    ...(hand.runs.length > 0 && { runs: structuredClone(hand.runs) }),
   };
 }
 

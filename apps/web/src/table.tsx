@@ -3,7 +3,7 @@ import { clockwise } from '@brazypoker/engine';
 import type { Player, RoomView } from '@brazypoker/protocol';
 import { Card } from './card';
 import { chips } from './chips';
-import type { Reveal } from './reveal';
+import { extraBoards, type Reveal } from './reveal';
 import { TurnClock } from './turn-clock';
 
 export type SeatedView = Extract<RoomView, { status: 'admitted' }>;
@@ -137,6 +137,8 @@ function Board({ view, precision, reveal, rabbitHunt }: { view: SeatedView; prec
   }
 
   const pot = hand?.pots.reduce((total, entry) => total + entry.amount, 0) ?? 0;
+  const { shared, boards } = extraBoards(hand);
+  const runs = hand?.runout?.runs ?? [];
 
   return (
     <div className="board">
@@ -144,7 +146,28 @@ function Board({ view, precision, reveal, rabbitHunt }: { view: SeatedView; prec
         <p className="board-street">{hand ? `Hand ${view.handNumber} · ${streetNames[hand.street]}` : 'Waiting to deal'}</p>
         <p className="pot"><span>Pot</span> {chips(pot, precision)}</p>
       </div>
-      <div className="cards" role="group" aria-label="Community cards">
+      {hand && boards.length > 0 ? (
+        <div className={`runs runs-${boards.length + 1}`} role="group" aria-label="Community cards">
+          {[hand.board, ...boards].map((board, run) => {
+            const winners = [...new Set(runs[run]?.pots.flatMap((pot) => pot.winners) ?? [])].map(name).join(', ');
+            return (
+            <div key={run} className="cards run" role="group" aria-label={`Board ${run + 1}`}>
+              <span className="run-number" aria-hidden="true">{run + 1}</span>
+              {board.map((card, index) => {
+                const delay = run === 0 ? reveal.board[index] : reveal.runs[run - 1]?.[index];
+                return (
+                  <span key={index} className={`board-slot${run > 0 && index < shared ? ' shared' : ''}`}>
+                    <Card />
+                    <Card key={card} card={card} reveal={delay === undefined ? undefined : { delay, dealt: true }} />
+                  </span>
+                );
+              })}
+              {!reveal.hidingResult && <span className="run-winner" title={winners}><span className="visually-hidden">Won by </span>{winners}</span>}
+            </div>
+            );
+          })}
+        </div>
+      ) : <div className="cards" role="group" aria-label="Community cards">
         {Array.from({ length: huntable ? hand.board.length : 5 }, (_, index) => {
           const card = hand?.board[index];
           const delay = reveal.board[index];
@@ -156,7 +179,7 @@ function Board({ view, precision, reveal, rabbitHunt }: { view: SeatedView; prec
           );
         })}
         {huntable && <UndealtCards key={hand.id} hand={hand} cards={undealt} onShow={() => void show(hand.id)} />}
-      </div>
+      </div>}
       <div className={`outcome${hand?.actor ? ' turn-note' : ''}`} aria-live="polite">
         {hand?.actor && (hand.actor === view.viewerId ? 'Your turn' : `${name(hand.actor)} to act`)}
         {hand?.street === 'complete' && !reveal.hidingResult && Object.entries(hand.payouts).map(([id, amount]) => (
