@@ -16,6 +16,8 @@ export interface Reveal {
   showdown: boolean;
   /** True while the last cards are still turning over, so the result is not shown before them. */
   hidingResult: boolean;
+  /** True while any newly dealt card is still turning over. */
+  revealing: boolean;
 }
 
 interface Seen { handId: string; cards: number; showdown: boolean }
@@ -86,5 +88,6 @@ export function useReveal(hand: Hand | null | undefined, bountyShown: boolean): 
     ownCards: current?.ownCards ?? false,
     showdown: current?.newShowdown ?? false,
     hidingResult: hand?.street === 'complete' && !!current?.duration && finished !== current,
+    revealing: !!current?.duration && finished !== current,
   };
 }

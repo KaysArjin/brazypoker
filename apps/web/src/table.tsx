@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { clockwise } from '@brazypoker/engine';
+import { clockwise, shortHand, withHand } from '@brazypoker/engine';
 import type { Player, RoomView } from '@brazypoker/protocol';
 import { Card } from './card';
 import { chips } from './chips';
@@ -39,6 +39,15 @@ export function Clock({ view }: { view: SeatedView }) {
     remainingMs={clock.remainingMs} turnSeconds={clock.turnSeconds} paused={clock.paused} />;
 }
 
+/** Your best hand so far, kept as it was until newly dealt cards have turned over. */
+function useOwnHand(hand: Hand | null, cards: Hand['players'][number]['cards'] | undefined, reveal: Reveal): string | null {
+  const live = hand && cards?.length === 2 && (hand.runout?.runs.length ?? 0) < 2
+    ? shortHand([...cards, ...hand.board]) : null;
+  const [kept, setKept] = useState(live);
+  if (!reveal.revealing && kept !== live) setKept(live);
+  return reveal.revealing ? kept : live;
+}
+
 function Seat({ player, view, precision, slot, reveal }: { player: Player; view: SeatedView; precision: number; slot: string; reveal: Reveal }) {
   const { hand } = view;
   const own = player.id === view.viewerId;
@@ -67,6 +76,7 @@ function Seat({ player, view, precision, slot, reveal }: { player: Player; view:
   const winnings = chips(won, precision);
   const showCards = current && (current.cards.length > 0 || (!current.folded && !complete));
   const turnOver = own ? reveal.ownCards : reveal.showdown;
+  const ownHand = useOwnHand(hand, own && !current?.folded ? current?.cards : undefined, reveal);
   const classes = ['seat', slot, own && 'own', acting && 'acting', current?.folded && 'folded', won > 0 && 'winner'];
 
   return (
@@ -90,6 +100,7 @@ function Seat({ player, view, precision, slot, reveal }: { player: Player; view:
         {current?.folded && !own && <span className="seat-folded">Folded</span>}
       </div>
       {status && chipsShown > 0 && <div className="seat-status extra">{status}</div>}
+      {ownHand && <div className="seat-hand"><span className="visually-hidden">Your hand: </span>{ownHand}</div>}
       {current && current.streetBet > 0 && <div className="wager"><span className="visually-hidden">Bet </span>{chips(current.streetBet, precision)}</div>}
       {won > 0 && <div className={`wager won${winnings.length > 6 ? ' long' : ''}`}><span className="visually-hidden">Won </span>+{winnings}</div>}
     </section>
@@ -139,6 +150,11 @@ function Board({ view, precision, reveal, rabbitHunt }: { view: SeatedView; prec
   const pot = hand?.pots.reduce((total, entry) => total + entry.amount, 0) ?? 0;
   const { shared, boards } = extraBoards(hand);
   const runs = hand?.runout?.runs ?? [];
+  // Hands are named only for a showdown on one board; each board of a run-out has its own.
+  const shownHand = (id: string) => {
+    const cards = hand?.showdown && boards.length === 0 ? hand.players.find((player) => player.id === id)?.cards : undefined;
+    return cards?.length === 2 && hand!.board.length === 5 ? withHand([...cards, ...hand!.board]) : null;
+  };
 
   return (
     <div className="board">
@@ -183,7 +199,7 @@ function Board({ view, precision, reveal, rabbitHunt }: { view: SeatedView; prec
       <div className={`outcome${hand?.actor ? ' turn-note' : ''}`} aria-live="polite">
         {hand?.actor && (hand.actor === view.viewerId ? 'Your turn' : `${name(hand.actor)} to act`)}
         {hand?.street === 'complete' && !reveal.hidingResult && Object.entries(hand.payouts).map(([id, amount]) => (
-          <div key={id}>{name(id)} wins {chips(amount, precision)}</div>
+          <div key={id}>{name(id)} wins {chips(amount, precision)}{shownHand(id) && <span className="outcome-hand"> with {shownHand(id)}</span>}</div>
         ))}
         {!reveal.hidingResult && Object.entries(view.bounty.result?.collected ?? {}).map(([id, amount]) => (
           <div key={`bounty-${id}`}>{name(id)} collects {chips(amount, precision)} for 7-2</div>

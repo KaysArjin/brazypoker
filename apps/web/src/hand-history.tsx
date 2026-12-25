@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { describeHand, type Card as CardCode } from '@brazypoker/engine';
 import type { HistoryAction, HistoryHand, HistoryResult, RoomView } from '@brazypoker/protocol';
 import { Card } from './card';
 import { chips } from './chips';
@@ -21,6 +22,19 @@ function HandRecord({ hand, viewerId, precision }: { hand: HistoryHand; viewerId
   const names = new Map(hand.players.map(({ id, nickname }) => [id, nickname]));
   const name = (id: string) => names.get(id) ?? 'Player';
   const amount = (units: number) => chips(units, precision);
+  const cardsOf = (id: string) => hand.players.find((player) => player.id === id && !player.folded)?.cards ?? [];
+  // Hands are named only when they were shown down on a complete board.
+  const handOn = (id: string, board: CardCode[]) => {
+    const cards = cardsOf(id);
+    return hand.showdown && cards.length === 2 && board.length === 5 ? describeHand([...cards, ...board]) : null;
+  };
+  // Every winner on the board, then the hand that took the main pot.
+  const boardWinners = (run: NonNullable<HistoryHand['runs']>[number]) => {
+    const named = [...new Set(run.pots.flatMap(({ winners }) => winners))].map(name).join(', ');
+    const main = run.pots[0]?.winners[0];
+    const best = main === undefined ? null : handOn(main, run.board);
+    return best ? `${named} · ${best}` : named;
+  };
   const winners = Object.entries(hand.payouts).map(([id, chipsWon]) => `${name(id)} wins ${amount(chipsWon)}`);
 
   return (
@@ -39,7 +53,7 @@ function HandRecord({ hand, viewerId, precision }: { hand: HistoryHand; viewerId
           {hand.runs ? hand.runs.map((run, index) => (
             <div key={index} className="history-run">
               <div className="cards" role="group" aria-label={`Board ${index + 1}`}>{run.board.map((card) => <Card key={card} card={card} />)}</div>
-              <p className="muted">Board {index + 1} · {[...new Set(run.pots.flatMap(({ winners }) => winners))].map(name).join(', ')}</p>
+              <p className="muted">Board {index + 1} · {boardWinners(run)}</p>
             </div>
           )) : hand.board.length > 0 ? <div className="cards">{hand.board.map((card) => <Card key={card} card={card} />)}</div>
             : <p className="muted">No community cards dealt.</p>}
@@ -49,7 +63,8 @@ function HandRecord({ hand, viewerId, precision }: { hand: HistoryHand; viewerId
           <ul className="history-players">{hand.players.map((player) => (
             <li key={player.id}>
               <div><strong>{player.nickname}{player.id === viewerId && ' (you)'}</strong>
-                <p className="muted">Stack {amount(player.stack)}{player.folded && ' · Folded'}</p></div>
+                <p className="muted">Stack {amount(player.stack)}{player.folded && ' · Folded'}
+                  {!hand.runs && handOn(player.id, hand.board) && ` · ${handOn(player.id, hand.board)}`}</p></div>
               {player.cards.length > 0 ? <div className="cards">{player.cards.map((card) => <Card key={card} card={card} />)}</div>
                 : <span className="muted">Cards hidden</span>}
             </li>

@@ -321,6 +321,7 @@ main { display: grid; align-items: center; min-width: 0; }
 .own .seat-cards { grid-column: 1; grid-row: 1 / span 3; align-self: center; gap: .5rem; }
 .own .seat-cards:empty { display: none; }
 .own .seat-name, .own .seat-stack, .own .seat-status { grid-column: 2; }
+.seat-hand { grid-column: 2; font-size: .75rem; line-height: 1.15; color: var(--muted); overflow-wrap: anywhere; }
 .own .seat-stack { font-size: 1.125rem; font-weight: 650; }
 .own .seat-stack.long, .own .seat-stack.full-row { font-size: .9375rem; }
 .own .seat-cards .cards { --card: var(--own-card); gap: .25rem; }
@@ -560,6 +561,12 @@ summary { min-height: 2.75rem; display: list-item; align-content: center; cursor
   .seat .cards { --card: 1.3rem; }
   .seat .card-back { --card: 1rem; }
   .seat.own { padding: .3rem .7rem .3rem .3rem; font-size: .875rem; }
+  /* The cards are short here, so the name, stack and hand name are set tighter to fit beside them. */
+  .own .seat-name, .own .seat-stack { line-height: 1.1; }
+  .own .seat-stack { font-size: 1rem; }
+  .seat-hand { font-size: .6875rem; line-height: 1.05; }
+  /* Winners sit side by side here; with several, there is room only for who won. */
+  .outcome:has(> div + div) .outcome-hand { display: none; }
   .top, .top-left, .top-right { margin-bottom: .9rem; }
   .board { gap: .1rem; }
   .board-note { line-height: 1.2; }

@@ -74,3 +74,70 @@ export function evaluateHand(cards: readonly Card[]): HandRank {
           }
   return best!;
 }
+
+const rankWords = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'jack', 'queen', 'king', 'ace'];
+const word = (value: number) => rankWords[value - 2]!;
+const plural = (value: number) => (value === 6 ? 'sixes' : `${word(value)}s`);
+const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+
+/** A plain description of a ranked hand, such as "Two pair, kings and sevens". */
+export function describeRank({ category, kickers }: HandRank): string {
+  const [first = 2, second = 2] = kickers;
+  switch (category) {
+    case 8: return first === 14 ? 'Royal flush' : `Straight flush, ${word(first)} high`;
+    case 7: return `Four of a kind, ${plural(first)}`;
+    case 6: return `Full house, ${plural(first)} full of ${plural(second)}`;
+    case 5: return `Flush, ${word(first)} high`;
+    case 4: return `Straight, ${word(first)} high`;
+    case 3: return `Three of a kind, ${plural(first)}`;
+    case 2: return `Two pair, ${plural(first)} and ${plural(second)}`;
+    case 1: return `Pair of ${plural(first)}`;
+    default: return capital(`${word(first)} high`);
+  }
+}
+
+/** The best hand in one to seven cards. With fewer than five, only pairs, sets and quads count. */
+function rankAny(cards: readonly Card[]): HandRank {
+  if (cards.length >= 5) return evaluateHand(cards);
+  if (cards.length < 1) throw new Error('Describe at least one card');
+  assertCards(cards);
+  const counts = new Map<number, number>();
+  for (const card of cards) {
+    const value = RANKS.indexOf(card[0]!) + 2;
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  const groups = [...counts].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+  const [, size] = groups[0]!;
+  const pairs = groups.filter(([, count]) => count === 2).length;
+  const category = size === 4 ? 7 : size === 3 ? 3 : pairs === 2 ? 2 : pairs === 1 ? 1 : 0;
+  return { category, name: '', kickers: groups.map(([value]) => value) };
+}
+
+/** Describes the best hand in one to seven cards, such as "Two pair, kings and sevens". */
+export function describeHand(cards: readonly Card[]): string {
+  return describeRank(rankAny(cards));
+}
+
+/** A short name for places with room for only a few words, such as "Full house", "Three kings" or "Pair of sevens". */
+export function shortHand(cards: readonly Card[]): string {
+  const rank = rankAny(cards);
+  const first = rank.kickers[0] ?? 2;
+  switch (rank.category) {
+    case 8: return first === 14 ? 'Royal flush' : 'Straight flush';
+    case 7: return `Four ${plural(first)}`;
+    case 6: return 'Full house';
+    case 5: return 'Flush';
+    case 4: return 'Straight';
+    case 3: return `Three ${plural(first)}`;
+    case 2: return 'Two pair';
+    case 1: return `Pair of ${plural(first)}`;
+    default: return capital(`${word(first)} high`);
+  }
+}
+
+/** The short name as it reads after "with", such as "a full house", "three kings" or "a pair of sevens". */
+export function withHand(cards: readonly Card[]): string {
+  const name = shortHand(cards);
+  const text = name[0]!.toLowerCase() + name.slice(1);
+  return /^(pair|flush|straight|full house|royal)/.test(text) ? `a ${text}` : text;
+}
